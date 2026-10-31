@@ -4700,7 +4700,12 @@ impl MxRunApp {
         // the list keeps showing what you are choosing from while you type it.
         let query = split_selector(self.input.trim()).0;
         let manage = self.manage;
-        let filter = self.manage_source;
+        // The manager's "where did this come from" switch is a *view* of the
+        // manager, not a launcher-wide setting. Applying it to normal searches
+        // made items vanish the moment you typed: 2026-10-31, after the user
+        // picked 自动发现 and then 清理失效, `hlc` returned only auto-discovered
+        // rows while the empty box still listed `hlclient` right there.
+        let filter = if manage { self.manage_source } else { None };
         let recent_only = self.recent_only;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
