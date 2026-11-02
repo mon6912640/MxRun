@@ -4455,6 +4455,15 @@ impl MxRunApp {
             // Recently opened files: the launcher's own memory, no disk search.
             self.file_pending = None;
             self.file_error = None;
+            // The list is about to stop being a search answer, so the "which
+            // query do these hits belong to" marker has to be dropped with it.
+            // Left behind, it made re-typing the query you searched last time
+            // look *already answered*: the recents list stayed on screen under
+            // "19 个结果" and no search was ever sent — the reported "clear the
+            // box, type @hljy again, nothing happens, add a '-' and it works"
+            // (2026-11-02). Only the dash changed the query, which is what
+            // finally armed a search.
+            self.file_answered.clear();
             let mut recent: Vec<(String, u32, u64)> = self
                 .file_opened
                 .iter()
@@ -7228,6 +7237,17 @@ impl eframe::App for MxRunApp {
                     self.render_search(ui, &ctx);
                 }
             });
+
+        // A `@` query armed *this* frame still needs its debounce clock to
+        // advance, and `refresh_file_rows` runs long after `poll_file_search` at
+        // the top of this function, so nothing has scheduled a frame to carry it
+        // over the 120 ms line. Without this the search fires only when something
+        // else wakes the loop — the next keystroke (which is why adding `-`
+        // "made it work"; user report 2026-10-31) or the 250 ms visible-window
+        // timer. One line: keep the loop awake while a file query is in flight.
+        if self.file_mode && (self.file_pending.is_some() || self.file_job.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
     }
 }
 
