@@ -22,6 +22,7 @@ mod filesearch;
 mod import;
 mod integrate;
 mod ipc;
+mod search_box;
 mod store;
 
 use eframe::egui;
@@ -4137,6 +4138,12 @@ impl MxRunApp {
     /// implicit trailing-digit rule, so `b#3` can never be read as "row 3 of
     /// whatever `b#` matches".
     fn after_query_change(&mut self, ctx: &egui::Context) {
+        // File rows are not launcher items. A digit in a filename must never
+        // dispatch the same index from the launcher's previous list.
+        if self.file_mode || self.calc_mode {
+            self.prev_list = ListSnapshot::default();
+            return;
+        }
         // 1) Explicit selector: `#3`, `b#3`.
         if self.input.contains('#') {
             let row = split_selector(self.input.trim()).1;
@@ -4503,6 +4510,11 @@ impl MxRunApp {
             // stick on 搜索中… (2026-10-13).
             let status = self.file_status(&query);
             self.note_status(status);
+            // The launcher can hand off a query directly, without first
+            // showing bare '@'. Don't offer rows from a previous search.
+            if self.file_answered != query {
+                return;
+            }
         }
 
         self.build_file_rows();
@@ -4686,6 +4698,9 @@ impl MxRunApp {
     fn refresh_search(&mut self) {
         self.results.clear();
         self.calc_result = None;
+        if (self.file_mode || self.calc_mode) && Prefix::of(&self.input).is_none() {
+            self.reset_status();
+        }
         // `=1+2`: the box is a calculator, so there is no list at all — and no
         // search, no digit rules, nothing that could hijack the expression.
         self.calc_mode = is_calc_mode(&self.input);
@@ -7041,6 +7056,22 @@ impl eframe::App for MxRunApp {
                 self.reveal_selected();
                 return;
             }
+            // Check the modified Enter before plain Enter. While the new
+            // query is pending there is no selected row to act on.
+            if self.file_mode {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Enter)) {
+                    if let Some(row) = self.results.get(self.selected) {
+                        self.reveal_file_index(row.idx);
+                    }
+                    return;
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::S)) {
+                    if let Some(row) = self.results.get(self.selected) {
+                        self.pin_file_index(row.idx);
+                    }
+                    return;
+                }
+            }
             if ctx.input(|i| i.key_pressed(Key::Enter)) {
                 // A `=` expression is not an item to add and has nothing to run.
                 if self.calc_mode {
@@ -7049,7 +7080,7 @@ impl eframe::App for MxRunApp {
                 // Nothing matched: offer to add it, the way AltRun did
                 // ("无此项 "%s", 添加它?"). This is the launcher's own way in,
                 // next to the right-click one.
-                if self.results.is_empty() && !self.input.trim().is_empty() {
+                if !self.file_mode && self.results.is_empty() && !self.input.trim().is_empty() {
                     let seed = self.input.trim().to_string();
                     log_line(&format!("add: open for unmatched query {seed:?}"));
                     self.add = Some(AddForm::blank(&seed));
@@ -7117,28 +7148,6 @@ impl eframe::App for MxRunApp {
                     self.copy_command();
                 }
                 return;
-            }
-            // `@` mode's two extra actions: reveal in Explorer, and keep the file
-            // as a real entry. Both are file-only, so they cannot shadow anything.
-            if self.file_mode {
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Enter)) {
-                    let idx = self
-                        .results
-                        .get(self.selected)
-                        .map(|sc| sc.idx)
-                        .unwrap_or(0);
-                    self.reveal_file_index(idx);
-                    return;
-                }
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::S)) {
-                    let idx = self
-                        .results
-                        .get(self.selected)
-                        .map(|sc| sc.idx)
-                        .unwrap_or(0);
-                    self.pin_file_index(idx);
-                    return;
-                }
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::L)) {
                 self.toggle_recent();
@@ -7336,28 +7345,7 @@ impl MxRunApp {
             }
         });
         ui.add_space(3.0);
-        // --- Search box ---
-        //
-        // `event_filter`: egui's focus navigation reads the raw events at the
-        // *start* of a frame, before this widget exists — with the stock filter
-        // it takes Tab (moves focus to the next widget) and Escape (surrenders
-        // focus) for itself, so the box silently stopped accepting input until
-        // you clicked it again (reported 2026-09-19, and it bit after every Esc).
-        // Claiming them here keeps both keys ours: Tab walks the list, Escape
-        // clears the box.
-        let edit = egui::TextEdit::singleline(&mut self.input)
-            .font(FontId::proportional(22.0))
-            .hint_text("输入以搜索命令、拼音、网址…")
-            .desired_width(f32::INFINITY)
-            .event_filter(egui::EventFilter {
-                horizontal_arrows: true,
-                vertical_arrows: true,
-                tab: true,
-                escape: true,
-                ..Default::default()
-            })
-            .frame(egui::Frame::default());
-        let resp = ui.add(edit);
+        let resp = search_box::show(ui, &mut self.input);
         if self.want_focus {
             resp.request_focus();
             self.want_focus = false;
@@ -7376,7 +7364,7 @@ impl MxRunApp {
         let status_rect = self.render_status_bar(ui);
 
         // --- Calculator result ---
-        if self.calc_mode && self.calc_result.is_none() {
+        if self.calc_mode && self.calc_result.is_none() && !calc_expression(&self.input).is_empty() {
             // A `=` mode with nothing to show: say what it wants rather than
             // falling through to "no matches".
             ui.label(
@@ -7400,29 +7388,33 @@ impl MxRunApp {
         // `auto_shrink(false)` the area takes every pixel left, so anything
         // drawn after it would be pushed off the card.
         if self.results.is_empty() && self.calc_result.is_none() && !self.calc_mode {
-            // `@` mode explains itself: a missing `es.exe` and an empty index look
-            // identical otherwise, and "the feature is broken" is a bad guess to
-            // leave the user with.
-            let (text, color) = if self.file_mode {
-                match &self.file_error {
-                    Some(err) => (err.clone(), pal().danger),
-                    None if Prefix::Files.strip(&self.input).is_empty() => (
-                        format!("文件搜索 · 输入关键字搜索本机文件（{} 索引）", self.file_index_name()),
-                        pal().text_dim,
-                    ),
-                    None => (
-                        format!("没有匹配的文件（{} 索引里没找到）", self.file_index_name()),
-                        pal().text_dim,
-                    ),
+            if !self.file_mode {
+                if self.recent_only {
+                    ui.label("最近 7 天没有使用记录");
+                } else if self.input.trim().is_empty() {
+                    ui.label("按 Insert 新建快捷项");
+                } else if search_box::offer_files(ui, &mut self.input, &resp) {
+                    self.selected = 0;
+                    self.refresh_search();
+                    self.after_query_change(ctx);
                 }
-            } else {
-                (
-                    "无匹配结果 · 可回车新增这一条，或用 @ 搜索文件".to_string(),
+                return;
+            }
+            let query = Prefix::Files.strip(&self.input);
+            let (text, color) = match &self.file_error {
+                Some(err) => (err.clone(), pal().danger),
+                None if query.is_empty() => (
+                    format!("文件搜索 · 使用 {} 索引", self.file_index_name()),
                     pal().text_dim,
-                )
+                ),
+                None if self.file_answered != query => ("正在搜索文件…".to_string(), pal().text_dim),
+                None => (
+                    format!("没有匹配的文件（{} 索引里没找到）", self.file_index_name()),
+                    pal().text_dim,
+                ),
             };
             ui.label(RichText::new(text).size(13.0).color(color));
-            if self.file_mode && self.file_error.is_some() {
+            if self.file_error.is_some() {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("设置 → 文件搜索 里有指引：es.exe 用不了时可以改用 anything 的 ae.exe")
@@ -7700,14 +7692,6 @@ impl MxRunApp {
                     }
                 }
             }
-        }
-
-        if self.results.is_empty() && self.calc_result.is_none() && !self.calc_mode {
-            ui.label(
-                RichText::new("无匹配结果 · 网页搜索等兜底功能将在后续版本加入")
-                    .size(13.0)
-                    .color(pal().text_dim),
-            );
         }
     }
 
