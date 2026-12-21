@@ -1731,7 +1731,7 @@ fn icon_source(target: &str) -> Option<std::path::PathBuf> {
     }
     if let Some((head, _)) = t.split_once(' ') {
         let p = std::path::Path::new(head);
-        if p.exists() {
+        if p.is_file() {
             return Some(p.to_path_buf());
         }
         // `cmd /k %p` — the head is a bare command name, not a path.
@@ -2468,7 +2468,9 @@ fn head_token_resolves(command: &str) -> bool {
     while let Some(cut) = t[..end].rfind(' ') {
         let head = t[..cut].trim();
         if !head.is_empty() {
-            if std::path::Path::new(head).exists() || resolve_in_path(head).is_some() {
+            // The full target can be a directory. A shortened prefix must be
+            // a file: "Program Files" can coexist with "Program Files (x86)".
+            if std::path::Path::new(head).is_file() || resolve_in_path(head).is_some() {
                 return true;
             }
         }

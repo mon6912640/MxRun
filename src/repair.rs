@@ -21,15 +21,23 @@ fn install_path(path: &Path) -> Option<Vec<String>> {
     {
         return None;
     }
+    let stem = path.file_stem()?.to_str()?.to_lowercase();
+    let mut dirs = path.parent()?.iter().peekable();
     let mut parts = Vec::new();
-    for part in path.iter() {
+    while let Some(part) = dirs.next() {
         let part = part.to_str()?.to_lowercase();
         if part == ".." {
             return None;
         }
+        // Some installers add a directory named <exe stem><dotted version>
+        // directly above the executable. Keep every other directory intact.
         let v = part
             .strip_prefix("app-")
             .or_else(|| part.strip_prefix('v'))
+            .or_else(|| {
+                part.strip_prefix(&stem)
+                    .filter(|v| dirs.peek().is_none() && v.contains('.'))
+            })
             .unwrap_or(&part);
         if !v.is_empty()
             && v.split('.')
@@ -39,6 +47,7 @@ fn install_path(path: &Path) -> Option<Vec<String>> {
         }
         parts.push(part);
     }
+    parts.push(path.file_name()?.to_str()?.to_lowercase());
     (parts.len() >= 4).then_some(parts)
 }
 
@@ -363,6 +372,66 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    #[test]
+    fn missing_exe_is_not_resolved_by_a_shorter_directory() {
+        let mut f = Fixture::new();
+        fs::create_dir(f.root.join("Program Files")).unwrap();
+        let old = f.root.join(r"Program Files (x86)\Vendor\Player\Player.exe");
+        f.old.actions = vec![Action::open(old.to_string_lossy())];
+        assert_eq!(crate::health_of(&f.old), Health::Broken);
+        assert!(!crate::head_token_resolves(&format!(
+            "{} --play",
+            old.display()
+        )));
+        f.old.actions = vec![Action::open(f.root.join("Program Files").to_string_lossy())];
+        assert_eq!(crate::health_of(&f.old), Health::Ok);
+    }
+
+    #[test]
+    fn upgrade_can_introduce_an_app_named_version_folder() {
+        let mut f = Fixture::new();
+        let dir = f.root.join(r"Program Files (x86)\Vendor\Player");
+        let old = dir.join("Player.exe");
+        f.next = dir.join(r"Player2292.00.57.56\Player.exe");
+        fs::create_dir_all(f.next.parent().unwrap()).unwrap();
+        fs::write(&f.next, b"test only").unwrap();
+        integrate::create_lnk(&f.next, &f.root.join("音乐.lnk"), None).unwrap();
+        f.old.actions = vec![Action::open(old.to_string_lossy())];
+        f.old.working_dir = None;
+        let fixed = check(&f.old, std::slice::from_ref(&f.root));
+        assert_eq!(fixed.icon_target(), f.next.to_str());
+        assert_eq!(fixed.health, Health::Ok);
+        for different in [
+            r"Other2292.00\Player.exe",
+            r"PlayerBeta\Player.exe",
+            r"Player2292.00\Other.exe",
+            r"Other\Player2292.00\Player.exe",
+        ] {
+            assert_ne!(install_path(&old), install_path(&dir.join(different)));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires MXRUN_TEST_LNK and MXRUN_TEST_OLD_EXE after an application upgrade"]
+    fn verify_installed_upgrade_without_launching() {
+        let link = std::env::var("MXRUN_TEST_LNK").unwrap();
+        let previous = std::env::var("MXRUN_TEST_OLD_EXE").unwrap();
+        let expected = integrate::resolve_lnk(Path::new(&link)).unwrap();
+        assert!(expected.is_file());
+        let old = Item {
+            actions: vec![Action::open(previous)],
+            source: Source {
+                provider: discover::PROVIDER.into(),
+                external_id: link.to_lowercase(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(crate::health_of(&old), Health::Broken);
+        let fixed = check(&old, &discover::start_menu_roots());
+        assert_eq!(fixed.icon_target(), expected.to_str());
+        assert_eq!(crate::health_of(&fixed), Health::Ok);
     }
 
     #[test]
