@@ -87,6 +87,8 @@ const JUNK_WORDS: &[&str] = &[
 /// What one scan did, for the log, the status line and the settings page.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScanReport {
+    pub repaired: usize,
+    pub forced: bool,
     /// Shortcut files examined (not the cached ones).
     pub seen: usize,
     /// Unchanged since the last scan, skipped without a COM call.
@@ -212,6 +214,9 @@ impl ScanReport {
 
     /// Wording for the status line / settings page.
     pub fn human(&self) -> String {
+        if self.repaired > 0 {
+            return format!("已扫描开始菜单，新增 {} 项，修复 {} 项", self.added, self.repaired);
+        }
         if self.added == 0 {
             // This used to print "现有 N 个", which read as "the list has N
             // items" — it is really how many the scan already knew about, so a
@@ -277,11 +282,8 @@ pub fn start_menu_roots() -> Vec<PathBuf> {
 /// the result — which is also the only thread allowed to write.
 #[derive(Default)]
 pub struct ScanInput {
-    /// Target paths already claimed by items in the list (the dedupe key).
-    pub known: std::collections::HashSet<String>,
-    /// Titles already in the list — the dedupe key for UWP entries, which have
-    /// no path to compare.
-    pub titles: Vec<String>,
+    /// Filesystem checks and deduplication use this snapshot on the worker.
+    pub existing: Vec<Item>,
     /// `scan:` cache entries: shortcut path -> `gen:mtime:size`.
     pub cache: std::collections::HashMap<String, String>,
 }
@@ -289,6 +291,7 @@ pub struct ScanInput {
 /// What a scan produced: items to add, cache entries to store, what happened.
 #[derive(Default)]
 pub struct ScanOutput {
+    pub(crate) changes: Vec<(Item, Item)>,
     pub items: Vec<Item>,
     pub cache_updates: Vec<(String, String)>,
     /// `external_id` -> the name the shell shows for it.
@@ -306,15 +309,8 @@ pub struct ScanOutput {
 
 /// Read what the scan needs. Cheap: one `load_items` plus one range query.
 pub fn read_input(store: &mut Store) -> ScanInput {
-    let titles = store
-        .load_items()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|item| item.title)
-        .collect();
     ScanInput {
-        known: known_targets(store),
-        titles,
+        existing: store.load_items().unwrap_or_default(),
         cache: store.scan_cache(),
     }
 }
@@ -534,7 +530,7 @@ const WINDOWS_TOOLS_TO_KEEP: &[&str] = &[
 /// * `System32` / `SysWOW64` files that are not on [`WINDOWS_TOOLS_TO_KEEP`].
 ///
 /// Pure (path in, decision out), so the rules can be tested.
-fn is_system_tool(target: &Path) -> bool {
+pub(crate) fn is_system_tool(target: &Path) -> bool {
     let lower = target.to_string_lossy().to_lowercase();
     let ext = target
         .extension()
@@ -668,10 +664,20 @@ fn folder_hint(lnk_path: &str) -> Option<String> {
 pub fn collect(input: &ScanInput, force: bool) -> ScanOutput {
     let started = std::time::Instant::now();
     let mut out = ScanOutput::default();
-    let mut seen_targets = input.known.clone();
+    out.report.forced = force;
+    let roots = start_menu_roots();
+    let mut seen_targets = known_targets(&input.existing);
+    // A stale executable can disappear even if the .lnk timestamp did
+    // not change. Check old entries independently of the shortcut cache.
+    for old in &input.existing {
+        let updated = crate::repair::check(old, &roots);
+        if updated != *old {
+            out.changes.push((old.clone(), updated));
+        }
+    }
     let mut fresh: Vec<Item> = Vec::new();
 
-    for root in start_menu_roots() {
+    for root in roots {
         walk(&root, &mut |path| {
             // The shell's name, not the file's: on a Chinese Windows the file is
             // `Task Manager.lnk` but the user's Start Menu shows 任务管理器, and a
@@ -756,9 +762,9 @@ pub fn collect(input: &ScanInput, force: bool) -> ScanOutput {
     // in the list — one from a shortcut, one from the Store (spotted in the
     // ranking diagnostic, 2026-09-19).
     let mut titles: std::collections::HashSet<String> = input
-        .titles
+        .existing
         .iter()
-        .map(|t| normalize_name(t))
+        .map(|item| normalize_name(&item.title))
         .chain(fresh.iter().map(|item| normalize_name(&item.title)))
         .collect();
     for entry in enumerate_apps_folder() {
@@ -789,6 +795,30 @@ pub fn collect(input: &ScanInput, force: bool) -> ScanOutput {
 /// Store what the scan found. Runs on the thread that owns the `Store`.
 pub fn apply(store: &mut Store, mut out: ScanOutput) -> ScanReport {
     let started = std::time::Instant::now();
+    if !out.changes.is_empty() {
+        let current = store.load_items().unwrap_or_default();
+        let mut health_updates = Vec::new();
+        for (old, mut updated) in out.changes {
+            if !current.contains(&old) {
+                continue; // deleted, edited or already repaired during the scan
+            }
+            if old.actions != updated.actions {
+                if store.meta(&crate::repair::custom_key(&old.id)).is_some() {
+                    updated = Item { health: Health::Broken, ..old };
+                } else {
+                    // Preserve the user's title/keywords across this repair.
+                    out.names.remove(&old.source.external_id);
+                    match store.upsert_item(&updated) {
+                        Ok(()) => out.report.repaired += 1,
+                        Err(e) => crate::log_line(&format!("repair: save failed {e}")),
+                    }
+                    continue;
+                }
+            }
+            health_updates.push(updated);
+        }
+        store.save_items(&health_updates);
+    }
     store.set_meta_many(&out.cache_updates);
     match store.insert_scanned(std::mem::take(&mut out.items)) {
         Ok((added, existing, tombstoned)) => {
@@ -827,9 +857,8 @@ pub fn scan(store: &mut Store, force: bool) -> ScanReport {
 /// Every path that is already covered by an item in the list.
 ///
 /// `pub(crate)` for the tests: the dedupe rule is the part that must not rot.
-pub(crate) fn known_targets(store: &mut Store) -> std::collections::HashSet<String> {
+fn known_targets(items: &[Item]) -> std::collections::HashSet<String> {
     let mut set = std::collections::HashSet::new();
-    let items = store.load_items().unwrap_or_default();
     for item in items {
         // Only the launch target matters; an item that opens a URL or runs a
         // builtin verb has no path to collide with.
@@ -1368,7 +1397,7 @@ mod tests {
         };
         store.upsert_item(&item).unwrap();
 
-        let known = known_targets(&mut store);
+        let known = known_targets(&store.load_items().unwrap());
         assert!(known.contains(&normalize(&exe)), "the path is claimed: {known:?}");
         // A URL item claims nothing (there is no file to collide with).
         let url = Item {
@@ -1379,7 +1408,7 @@ mod tests {
             ..Default::default()
         };
         store.upsert_item(&url).unwrap();
-        assert!(!known_targets(&mut store).iter().any(|k| k.contains("bing")));
+        assert!(!known_targets(&store.load_items().unwrap()).iter().any(|k| k.contains("bing")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

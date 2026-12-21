@@ -65,6 +65,9 @@ pub enum Outcome {
     /// The action needs a value nobody supplied yet: the UI answers by opening
     /// the parameter prompt, then re-runs it through [`run_with_arg`].
     NeedsInput,
+    /// Win32 reported a missing file/path. Verify the stored target on a
+    /// worker before deciding whether this is a repairable installation.
+    Missing(String),
     Failed(String),
 }
 
@@ -446,6 +449,8 @@ fn shell_execute(target: &str, workdir: Option<&str>, mode: LaunchMode) -> Outco
     // ShellExecuteW returns a value <= 32 on failure (no Result in the binding).
     if r.0 as isize > 32 {
         Outcome::Started
+    } else if matches!(r.0 as isize, 2 | 3) {
+        Outcome::Missing(format!("ShellExecute 失败（代码 {}）", r.0 as isize))
     } else {
         Outcome::Failed(format!("ShellExecute 失败（代码 {}）", r.0 as isize))
     }
@@ -482,6 +487,9 @@ fn create_process(command: &str, workdir: Option<&str>, mode: LaunchMode) -> Out
                 let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
             }
             Outcome::Started
+        }
+        Err(e) if matches!(e.code().0 as u32, 0x80070002 | 0x80070003) => {
+            Outcome::Missing(format!("启动进程失败：{e}"))
         }
         Err(e) => Outcome::Failed(format!("启动进程失败：{e}")),
     }
@@ -992,7 +1000,7 @@ mod tests {
     #[test]
     fn open_path_reports_shell_failure() {
         match shell_execute("mxrun-no-such-target-9f3a", None, LaunchMode::Hidden) {
-            Outcome::Failed(why) => assert!(why.contains("ShellExecute"), "{why}"),
+            Outcome::Missing(why) => assert!(why.contains("ShellExecute"), "{why}"),
             other => panic!("junk target must fail, got {other:?}"),
         }
     }

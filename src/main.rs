@@ -22,6 +22,7 @@ mod filesearch;
 mod import;
 mod integrate;
 mod ipc;
+mod repair;
 mod search_box;
 mod store;
 
@@ -1219,6 +1220,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR};
 
 static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(true);
+static HIDE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MAIN_HWND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 // --- E1a wake-latency probe (temporary instrumentation) ---
@@ -1477,6 +1479,7 @@ fn drag_window(hwnd: HWND) {
 }
 
 fn hide_window(_ctx: &egui::Context) {
+    HIDE_EPOCH.fetch_add(1, Ordering::Relaxed);
     WINDOW_VISIBLE.store(false, Ordering::Relaxed);
     if let Some(hwnd) = main_hwnd() {
         unsafe {
@@ -1714,7 +1717,7 @@ fn icon_source(target: &str) -> Option<std::path::PathBuf> {
     // how to image them — this is how a UWP app's logo is obtained
     // (`shell:AppsFolder\<AUMID>`). Passing them through unchanged is the whole
     // trick; `exists()` would always say no.
-    if t.len() > 6 && t[..6].eq_ignore_ascii_case("shell:") {
+    if t.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:")) {
         return Some(std::path::PathBuf::from(t));
     }
     // "C:\path with spaces\app.exe" -arg
@@ -3269,6 +3272,7 @@ impl DigitVerdict {
 /// Where the last discovery run ended up, shared with the UI thread.
 #[derive(Default)]
 struct DiscoveryState {
+    forced: bool,
     /// `None` until a scan finishes.
     output: Option<discover::ScanOutput>,
     /// Set while a scan is running, so a second one is not started.
@@ -3324,6 +3328,8 @@ struct MxRunApp {
     discovery: Arc<Mutex<DiscoveryState>>,
     /// Scan once the first frame is on screen; cleared afterwards.
     discovery_pending: Option<bool>, // Some(force)
+    repair: Option<repair::Pending>,
+    refresh_note: Option<(std::time::Instant, String)>,
     /// Last discovery outcome, for the settings page.
     discovery_note: String,
     /// `Ctrl+L`: show only recently used items (AltRun's 最近列表).
@@ -3733,6 +3739,8 @@ impl MxRunApp {
             discovery_pending: (store.get_config(DISCOVERY_KEY).as_deref() != Some("0"))
                 .then_some(false),
             discovery_note: String::new(),
+            repair: None,
+            refresh_note: None,
             recent_only: false,
             calc_mode: false,
             anim: None,
@@ -4052,7 +4060,7 @@ impl MxRunApp {
 
     fn reset_status(&mut self) {
         self.status = format!(
-            "{} 呼出 / 隐藏 · Enter/空格 执行 · Ctrl+数字 执行第 N 项 · F2 编辑 · 设置见托盘菜单",
+            "{} 呼出 / 隐藏 · Enter/空格 执行 · Ctrl+数字 选行执行 · F2 编辑 · F5 刷新 · 设置见托盘菜单",
             self.hotkey_str
         );
     }
@@ -4191,6 +4199,8 @@ impl MxRunApp {
                     title
                 ));
                 if let Some(id) = id {
+                    self.input = prev.input;
+                    self.refresh_search();
                     self.run_item_id(&id, ctx);
                 }
                 self.prev_list = ListSnapshot::default();
@@ -4248,7 +4258,8 @@ impl MxRunApp {
             row + 1,
             self.results.len()
         ));
-        self.input.clear();
+        self.input = split_selector(self.input.trim()).0.to_owned();
+        self.refresh_search();
         self.run_item_id(&id, ctx);
         self.prev_list = ListSnapshot::default();
     }
@@ -4257,6 +4268,7 @@ impl MxRunApp {
     /// list that may have been rebuilt (or emptied) since.
     fn run_item_id(&mut self, id: &str, ctx: &egui::Context) {
         if let Some(idx) = self.items.iter().position(|it| it.item.id == id) {
+            self.select_id(id);
             self.execute_index(idx, ctx);
         }
     }
@@ -4966,29 +4978,62 @@ impl MxRunApp {
             return;
         }
         let item = indexed.item.clone();
-        let Some(action) = item.default_action().cloned() else {
+        if self.repairing_id() == Some(item.id.as_str()) {
             return;
-        };
+        }
+        self.repair = None;
+        self.launch_item(ctx, item, None, false);
+    }
 
-        let effect = action.effect.clone();
-        match exec::run(&item, &action) {
+    /// All launcher gestures and the parameter prompt meet here. Only the
+    /// first attempt can queue a repair. Record usage only after success.
+    fn launch_item(&mut self, ctx: &egui::Context, mut item: Item, mut prompt: Option<Prompt>, retry: bool) {
+        let Some(action) = item.default_action().cloned() else { return };
+        let typed = prompt.as_ref().map(Prompt::value);
+        match exec::run_with_arg(&item, &action, typed.as_deref()) {
             exec::Outcome::Started => {
+                if item.health == Health::Broken {
+                    item.health = Health::Ok;
+                    self.persist_launch_state(&item);
+                }
                 self.store.bump_frecency(&item.id);
+                if let Some(value) = typed {
+                    self.store.bump_param(&item.id, &value);
+                }
                 self.refresh_frecency(&item.id);
-                log_line(&format!("execute: {} ({effect:?})", item.title));
+                log_line(&format!("execute: {} (retry={retry})", item.title));
                 self.status = format!("已启动：{}", item.title);
                 self.input.clear();
                 self.refresh_search();
                 hide_window(ctx);
             }
-            // The item wants a typed argument: open the parameter prompt rather
-            // than reporting a dead end (P1-1).
-            exec::Outcome::NeedsInput => {
-                self.open_prompt(item, action);
+            exec::Outcome::NeedsInput => self.open_prompt(item, action),
+            exec::Outcome::Missing(why) if !retry && action_command(&action).is_some() => {
+                self.start_repair(ctx, item, prompt, why);
             }
-            exec::Outcome::Failed(why) => {
+            exec::Outcome::Missing(_) if retry => {
+                item.health = Health::Broken;
+                self.persist_launch_state(&item);
+                self.reset_status();
+            }
+            exec::Outcome::Failed(why) | exec::Outcome::Missing(why) => {
                 log_line(&format!("execute: failed: {} -> {why}", item.title));
                 self.status = format!("执行失败：{} —— {why}", item.title);
+                if let Some(p) = prompt.as_mut() {
+                    p.item = item;
+                    p.action = action;
+                }
+                self.prompt = prompt;
+                self.want_focus = true;
+            }
+        }
+    }
+
+    fn persist_launch_state(&mut self, item: &Item) {
+        if let Some(row) = self.items.iter_mut().find(|r| r.item.id == item.id) {
+            row.item.health = item.health;
+            if let Err(err) = self.store.upsert_item(&row.item) {
+                log_line(&format!("health: save failed {err}"));
             }
         }
     }
@@ -5022,38 +5067,7 @@ impl MxRunApp {
             return;
         }
 
-        let id = prompt.item.id.clone();
-        let title = prompt.item.title.clone();
-        match exec::run_with_arg(&prompt.item, &prompt.action, Some(&value)) {
-            exec::Outcome::Started => {
-                self.store.bump_frecency(&id);
-                // Remember it, so the next run can pick it instead of typing.
-                self.store.bump_param(&id, &value);
-                self.refresh_frecency(&id);
-                // The parameter itself is not logged: the history in the db is
-                // the feature, a plaintext log of it is not.
-                log_line(&format!(
-                    "execute: {title} (+parameter, {} chars)",
-                    value.chars().count()
-                ));
-                self.status = format!("已启动：{title}");
-                self.input.clear();
-                self.refresh_search();
-                hide_window(ctx);
-            }
-            // Unreachable — a value was supplied — but never close silently.
-            exec::Outcome::NeedsInput => {
-                self.status = prompt.empty_hint().to_string();
-                self.prompt = Some(prompt);
-            }
-            exec::Outcome::Failed(why) => {
-                log_line(&format!("execute: failed: {title} -> {why}"));
-                self.status = format!("执行失败：{title} —— {why}");
-                // Keep the text: the usual cause is a typo in it.
-                self.prompt = Some(prompt);
-                self.want_focus = true;
-            }
-        }
+        self.launch_item(ctx, prompt.item.clone(), Some(prompt), false);
     }
 
     // ---------- add / edit card ----------
@@ -5193,6 +5207,11 @@ impl MxRunApp {
             "created"
         };
 
+        let customized = item.source.provider == discover::PROVIDER
+            && item.default_action().and_then(action_command) != Some(command.as_str());
+        if customized {
+            item.health = Health::Unknown;
+        }
         item.title = title;
         if item.keywords.is_empty() {
             item.keywords.push(keyword.clone());
@@ -5228,7 +5247,10 @@ impl MxRunApp {
             self.store.upsert_from_source(item)
         };
         match saved {
-            Ok(Some(_)) => {
+            Ok(Some(id)) => {
+                if customized {
+                    self.store.set_meta(&repair::custom_key(&id), "1");
+                }
                 log_line(&format!(
                     "add: {verb} {keyword:?} -> {}",
                     truncate_chars(&command, 120)
@@ -5345,7 +5367,7 @@ impl MxRunApp {
                 self.status = format!("已复制命令行：{}", truncate_chars(command, 60));
             }
             exec::Outcome::NeedsInput => {}
-            exec::Outcome::Failed(why) => {
+            exec::Outcome::Failed(why) | exec::Outcome::Missing(why) => {
                 self.status = format!("复制失败：{why}");
             }
         }
@@ -5394,7 +5416,7 @@ impl MxRunApp {
                 hide_window(ctx);
             }
             exec::Outcome::NeedsInput => {}
-            exec::Outcome::Failed(why) => {
+            exec::Outcome::Failed(why) | exec::Outcome::Missing(why) => {
                 log_line(&format!("props: failed {path} -> {why}"));
                 self.status = format!("打不开属性：{why}");
             }
@@ -5444,7 +5466,7 @@ impl MxRunApp {
                 self.status = format!("已在资源管理器中定位：{}", path.display());
             }
             exec::Outcome::NeedsInput => {}
-            exec::Outcome::Failed(why) => {
+            exec::Outcome::Failed(why) | exec::Outcome::Missing(why) => {
                 log_line(&format!("reveal: failed: {why}"));
                 self.status = format!("定位失败：{why}");
             }
@@ -5690,6 +5712,7 @@ impl MxRunApp {
     /// end, in a single transaction).
     fn spawn_discovery(
         &mut self,
+        ctx: egui::Context,
         force: bool,
         input: discover::ScanInput,
         state: Arc<Mutex<DiscoveryState>>,
@@ -5703,6 +5726,7 @@ impl MxRunApp {
                 return;
             }
             guard.running = true;
+            guard.forced = force;
         }
         log_line(&format!("discover: scan started (force={force})"));
         std::thread::spawn(move || {
@@ -5715,6 +5739,8 @@ impl MxRunApp {
             };
             guard.running = false;
             guard.output = Some(output);
+            drop(guard);
+            ctx.request_repaint();
         });
     }
 
@@ -5735,15 +5761,32 @@ impl MxRunApp {
         let Some(output) = output else {
             return;
         };
+        let selected = if self.manage {
+            self.results.get(self.selected).and_then(|r| self.items.get(r.idx)).map(|i| i.item.id.clone())
+        } else {
+            self.selected_launcher_item().map(|item| item.id.clone())
+        };
         let report = discover::apply(&mut self.store, output);
         log_line(&format!("discover: {}", report.summary()));
         self.discovery_note = report.human();
-        // The scan also drops items today's rules filter out, and a scan is a
-        // natural moment to re-check what the remaining ones point at.
         self.rebuild_index(ctx);
-        self.refresh_health();
-        if report.added > 0 {
-            self.refresh_search();
+        self.broken_count = self.items.iter().filter(|i| i.item.health == Health::Broken).count();
+        self.refresh_search();
+        if let Some(id) = selected {
+            self.select_id(&id);
+        }
+        if !self.file_mode && !self.calc_mode && !self.manage {
+            self.snapshot_list();
+        }
+        if report.forced {
+            self.icons.map.clear();
+            self.icons.order.clear();
+            self.icons.missing.clear();
+            let note = format!("刷新完成 · 新增 {} 项 · 修复 {} 项 · 仍有 {} 项失效",
+                report.added, report.repaired, self.broken_count);
+            log_line(&note);
+            self.refresh_note = Some((std::time::Instant::now() + Duration::from_secs(4), note));
+        } else if report.added > 0 || report.repaired > 0 {
             self.status = format!("{} · 可在设置里关闭，或在快捷项管理里清理", self.discovery_note);
         }
     }
@@ -6520,8 +6563,7 @@ impl MxRunApp {
         ui.label(RichText::new("自动发现").size(15.0));
         ui.add_space(6.0);
 
-        let mut on = self.discovery_pending.is_some()
-            || self.store.get_config(DISCOVERY_KEY).as_deref() != Some("0");
+        let mut on = self.store.get_config(DISCOVERY_KEY).as_deref() != Some("0");
         let running = self
             .discovery
             .lock()
@@ -6849,17 +6891,22 @@ impl eframe::App for MxRunApp {
         self.receive_pending_adds(&ctx);
 
         // A finished auto-discovery scan changed the list.
-        self.receive_discovery(&ctx);
+        // A launch repair takes priority over a scan of the same snapshot.
+        if self.repair.is_none() {
+            self.receive_discovery(&ctx);
+        }
 
         // Auto-discovery starts once the window is actually up (see
         // `spawn_discovery`): never in front of the first frame.
         if self.first_frame_logged
+            && self.discovery_pending.is_some()
+            && self.discovery.lock().is_ok_and(|g| !g.running && g.output.is_none())
             && let Some(force) = self.discovery_pending.take()
         {
             // The snapshot the worker needs is read here, on the thread that
             // owns the store: one load_items plus one range query.
             let input = discover::read_input(&mut self.store);
-            self.spawn_discovery(force, input, self.discovery.clone());
+            self.spawn_discovery(ctx.clone(), force, input, self.discovery.clone());
         }
 
         // The card is a different-sized window; keep it in step with the mode.
@@ -6882,6 +6929,8 @@ impl eframe::App for MxRunApp {
         // (the background thread can't touch app state).
         let visible = window_visible();
         if visible && !self.prev_visible {
+            self.repair = None;
+            self.refresh_note = None;
             self.want_focus = true;
             self.shown_at = Some(std::time::Instant::now());
             // A fresh summon has not had the focus yet: the "hide when focus is
@@ -6969,6 +7018,28 @@ impl eframe::App for MxRunApp {
             log_line(&format!("hide: lost focus — {}", foreground_report()));
             hide_window(&ctx);
             return;
+        }
+        if !visible {
+            self.repair = None;
+            self.pending_delete = None;
+        }
+        if !self.manage && self.pending_delete.is_some()
+            && (ctx.input(|i| i.events.iter().any(|e| matches!(e,
+                egui::Event::Key { key, pressed: true, .. } if *key != Key::Delete)))
+                || self.selected_launcher_item().map(|i| &i.id) != self.pending_delete.as_ref())
+        {
+            self.pending_delete = None;
+            self.reset_status();
+        }
+        if !self.view_settings && !self.ask_integration && self.toast.is_none()
+            && self.add.is_none() && self.prompt.is_none() && !self.file_mode && !self.calc_mode
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5)) {
+            self.request_refresh(&ctx);
+        }
+        if self.repair.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)
+            || i.key_pressed(Key::Delete) || i.key_pressed(Key::F2)
+            || i.key_pressed(Key::Insert)) {
+            self.repair = None;
         }
         // Global key handling (order matters: settings capture eats keys first,
         // then the add card, then the parameter prompt — each owns the keyboard
@@ -7247,6 +7318,7 @@ impl eframe::App for MxRunApp {
                 }
             });
 
+        self.poll_repair(&ctx);
         // A `@` query armed *this* frame still needs its debounce clock to
         // advance, and `refresh_file_rows` runs long after `poll_file_search` at
         // the top of this function, so nothing has scheduled a frame to carry it
@@ -7496,8 +7568,7 @@ impl MxRunApp {
             } else {
                 None
             };
-            // A row whose program is gone says so — in the manager only: the
-            // launcher's eight rows are for launching, not for tidying up.
+            let repairing = self.repairing(&item.item.id);
             let broken = item.item.health == Health::Broken;
             // Ask for the icon of this row; the worker delivers it a frame or
             // two later and the emoji stands in until then.
@@ -7552,16 +7623,16 @@ impl MxRunApp {
                     }
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
-                        if broken {
+                        if broken || repairing {
                             // The tag goes next to the name, where the eye
                             // already is, and it is the reason the cleanup
                             // button above exists.
                             ui.horizontal(|ui| {
                                 ui.label(job);
                                 ui.label(
-                                    RichText::new("失效")
+                                    RichText::new(if repairing { "正在修复…" } else { "失效" })
                                         .size(11.0)
-                                        .color(pal().danger),
+                                        .color(if repairing { pal().accent } else { pal().danger }),
                                 );
                             });
                         } else {
@@ -7695,6 +7766,18 @@ impl MxRunApp {
         }
     }
 
+    fn request_refresh(&mut self, ctx: &egui::Context) {
+        self.repair = None;
+        self.refresh_note = None;
+        self.pending_delete = None;
+        self.reset_status();
+        if !self.discovery.lock().is_ok_and(|g| g.running && g.forced) {
+            self.discovery_pending = Some(true);
+        }
+        self.want_focus = true;
+        ctx.request_repaint();
+    }
+
     /// The status line, as a bottom panel of the card.
     ///
     /// It has to be laid out **before** the list. A `bottom_up` layout placed
@@ -7702,21 +7785,51 @@ impl MxRunApp {
     /// taken the whole card — so the text was drawn on top of the last row
     /// (the overlap in the 2026-09-19 screenshot).
     fn render_status_bar(&mut self, ui: &mut egui::Ui) -> egui::Rect {
-        let status = self.status.clone();
+        let selected = self.selected_launcher_item();
+        let broken = selected.is_some_and(|i| i.health == Health::Broken);
+        let repairing = selected.is_some_and(|i| self.repairing(&i.id));
+        let confirm = selected.is_some_and(|i| self.pending_delete.as_ref() == Some(&i.id));
+        let scanning = self.discovery_pending == Some(true)
+            || self.discovery.try_lock().is_ok_and(|g| g.running && g.forced);
+        let note = self.refresh_note.as_ref().filter(|(until, _)| *until > std::time::Instant::now());
+        let status = if repairing {
+            "正在查找新的启动路径…".to_owned()
+        } else if confirm && broken {
+            "再次删除以确认".to_owned()
+        } else if scanning {
+            "正在刷新应用列表…".to_owned()
+        } else if let Some((_, note)) = note {
+            note.clone()
+        } else if broken {
+            "启动路径不存在".to_owned()
+        } else {
+            self.status.clone()
+        };
+        let actions = broken && !repairing;
+        let mut action = None;
         // egui 0.36 unified the panel types: this used to be `TopBottomPanel`,
         // and `show_inside` is now `show`.
         let rect = egui::Panel::bottom("mxrun-status")
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 ui.add_space(2.0);
-                ui.label(
-                    RichText::new(status)
-                        .size(11.0)
-                        .color(pal().text_faint),
-                );
+                if actions {
+                    action = repair::action_bar(ui, &status, scanning, confirm);
+                } else {
+                    ui.label(RichText::new(status).size(11.0).color(pal().text_faint));
+                }
             })
             .response
             .rect;
+        if actions {
+            match action {
+                Some(Key::F5) => self.request_refresh(ui.ctx()),
+                Some(Key::F2) => self.open_edit(),
+                Some(Key::Delete) => self.request_delete(ui.ctx()),
+                _ => {}
+            }
+            return rect;
+        }
         // The panel registers its own `click_and_drag` on its resize edge and
         // eats the press there, which made the status strip the one dead spot on
         // the card (measured: a drag at its top edge did nothing). Lay a drag
