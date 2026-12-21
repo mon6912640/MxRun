@@ -552,8 +552,8 @@ fn apply_theme_choice(choice: ThemeChoice) {
 /// What Windows reported the last time we looked.
 static SYSTEM_LIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Row height driver: the icon, and the space before it.
-const ICON_SIZE: f32 = 26.0;
+/// Both the placeholder and the loaded icon occupy this many logical points.
+const ICON_SIZE: f32 = 32.0;
 
 /// The row number in the first column.
 ///
@@ -1037,7 +1037,7 @@ fn main() -> eframe::Result<()> {
     // Pay the one-off shell-imaging initialisation (~145 ms, measured) while
     // eframe is still creating its window and GL context. Our own code does not
     // run until that finishes, so without this the cost lands *after* the first
-    // frame and the list shows emoji for ~200 ms before the real icons arrive.
+    // frame and the list shows placeholders for ~200 ms before the icons arrive.
     std::thread::spawn(|| {
         com_init_thread();
         let _ = icon_pixels(std::path::Path::new("cmd.exe"), 16);
@@ -1628,32 +1628,29 @@ fn close_window() {
 
 // ---------- E3: system icon extraction ----------
 
-/// Icon size on screen, in points. The bitmap is fetched at
-/// `ICON_POINTS * pixels_per_point` so it stays sharp on scaled displays.
-const ICON_POINTS: f32 = 24.0;
-//
-// Icons are fetched ONCE per command while building the index (a few hundred
-// commands at most) and kept as egui textures, so the search hot path only
-// does a hash lookup — the same "do the expensive work at load time" rule the
-// AltRun research pinned down. `SHGetFileInfoW` would be simpler but caps at
-// the legacy 16/32px sizes and a DPI-scaled display then shows a blurry icon;
-// IShellItemImageFactory hands back a 32-bit premultiplied bitmap at whatever
-// size we ask for.
-
-/// The shell APIs need COM on this thread; calling it twice is harmless.
-fn com_init_once() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    });
+fn icon_display_px(pixels_per_point: f32) -> u32 {
+    (ICON_SIZE * pixels_per_point).round().clamp(1.0, 256.0) as u32
 }
 
-/// COM is per-thread, so a worker thread must initialise its own apartment —
-/// the process-wide `Once` above would (correctly) skip it there.
-fn com_init_thread() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+// Keep the detailed small artwork at 100% and use larger sources on HiDPI.
+fn icon_source_px(display: u32) -> u32 {
+    match display {
+        ..=32 => 48,
+        33..=48 => 64,
+        49..=64 => 96,
+        65..=96 => 128,
+        _ => 256,
     }
+}
+
+/// Shell imaging can run on the warm-up thread, icon worker or test thread.
+fn com_init_thread() {
+    thread_local! {
+        static COM: () = unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        };
+    }
+    COM.with(|_| ());
 }
 
 /// Turn a launcher command's target into a path the shell can produce an icon
@@ -1748,13 +1745,13 @@ fn icon_source(target: &str) -> Option<std::path::PathBuf> {
 /// Read the shell's icon for `path` at `px` pixels square as premultiplied
 /// RGBA. Kept separate from the texture upload so it can be exercised without
 /// a GUI (see the tests at the bottom of this file).
-fn icon_pixels(path: &std::path::Path, px: u32) -> Option<(usize, usize, Vec<u8>)> {
-    use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW, HBITMAP};
+fn icon_pixels(path: &std::path::Path, px: u32) -> Option<IconPixels> {
+    use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP};
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
     };
 
-    com_init_once();
+    com_init_thread();
     let wide: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -1787,46 +1784,100 @@ fn icon_pixels(path: &std::path::Path, px: u32) -> Option<(usize, usize, Vec<u8>
             )
             .ok()?;
 
-        let mut bm = BITMAP::default();
-        let got = GetObjectW(
-            hbmp.into(),
-            std::mem::size_of::<BITMAP>() as i32,
-            Some(&mut bm as *mut _ as *mut core::ffi::c_void),
-        );
-        if got == 0 || bm.bmBits.is_null() || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
-            let _ = DeleteObject(hbmp.into());
-            return None;
-        }
-        let (w, h) = (bm.bmWidth as usize, bm.bmHeight as usize);
-        let stride = bm.bmWidthBytes as usize;
-        // A negative height means a top-down DIB; the shell returns those, and
-        // GetObjectW reports the height as-is, so take the magnitude.
-        let src = bm.bmBits as *const u8;
-        let mut rgba = Vec::with_capacity(w * h * 4);
-        for y in 0..h {
-            for x in 0..w {
-                let o = y * stride + x * 4;
-                // Premultiplied BGRA -> RGBA, same premultiplication.
-                rgba.push(*src.add(o + 2));
-                rgba.push(*src.add(o + 1));
-                rgba.push(*src.add(o));
-                rgba.push(*src.add(o + 3));
-            }
-        }
+        let pixels = read_icon_bitmap(hbmp);
         let _ = DeleteObject(hbmp.into());
-        Some((w, h, rgba))
+        pixels
     }
 }
 
-/// Fetch `path`'s icon and upload it as a texture drawn at `logical_px` points.
+// BITMAP.bmHeight does not tell us the row order. Request top-down, 32-bit
+// output explicitly. This also handles a DDB with no directly readable bmBits.
+fn read_icon_bitmap(hbmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<IconPixels> {
+    use windows::Win32::Graphics::Gdi::{
+        BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, GetDC,
+        GetDIBits, GetObjectW, ReleaseDC,
+    };
+    let mut bm = BITMAP::default();
+    let got = unsafe {
+        GetObjectW(
+            hbmp.into(),
+            size_of::<BITMAP>() as i32,
+            Some((&mut bm as *mut BITMAP).cast()),
+        )
+    };
+    let w = bm.bmWidth;
+    let h = bm.bmHeight.checked_abs()?;
+    if got == 0 || !(1..=1024).contains(&w) || !(1..=1024).contains(&h) {
+        return None;
+    }
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    // SAFETY: the bitmap is live, 32-bit rows need no extra padding and
+    // the buffer covers the requested scan lines. Release the DC on error too.
+    let lines = unsafe {
+        let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let lines = GetDIBits(dc, hbmp, 0, h as u32, Some(data.as_mut_ptr().cast()),
+            &mut info, DIB_RGB_COLORS);
+        let _ = ReleaseDC(None, dc);
+        lines
+    };
+    if lines != h {
+        return None;
+    }
+    for pixel in data.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Some((w as usize, h as usize, data))
+}
+
+type IconPixels = (usize, usize, Vec<u8>);
+
+fn scaled_icon(path: &std::path::Path, display: u32) -> Option<IconPixels> {
+    use image::imageops::{FilterType, resize};
+    let (w, h, data) = icon_pixels(path, icon_source_px(display))
+        .or_else(|| icon_pixels(path, display))?;
+    // Filter premultiplied channels together so transparent edges stay clean.
+    let src = image::RgbaImage::from_raw(w as u32, h as u32, data)?;
+    let mut out = resize(&src, display, display, FilterType::Lanczos3);
+    for p in out.pixels_mut() {
+        // Lanczos can overshoot along a sharp transparent edge.
+        let alpha = p[3];
+        for channel in &mut p.0[..3] {
+            *channel = (*channel).min(alpha);
+        }
+    }
+    Some((display as usize, display as usize, out.into_raw()))
+}
+
+/// Upload the worker's finished, display-sized bitmap.
 /// Only called from the UI thread, with pixels prepared by the icon worker.
 fn upload_icon(
     ctx: &egui::Context,
     key: &str,
-    (w, h, rgba): (usize, usize, Vec<u8>),
+    (w, h, rgba): IconPixels,
 ) -> egui::TextureHandle {
     let image = egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
     ctx.load_texture(format!("icon:{key}"), image, egui::TextureOptions::LINEAR)
+}
+
+struct IconJob {
+    key: String,
+    display: u32,
+    generation: u64,
 }
 
 /// Shell icons, fetched on demand and kept in a bounded cache.
@@ -1844,8 +1895,10 @@ struct Icons {
     pending: std::collections::HashSet<String>,
     /// Targets that produced nothing (URLs, builtin verbs) — never ask again.
     missing: std::collections::HashSet<String>,
-    request: std::sync::mpsc::Sender<String>,
-    done: std::sync::mpsc::Receiver<(String, Option<(usize, usize, Vec<u8>)>)>,
+    display: u32,
+    generation: Arc<std::sync::atomic::AtomicU64>,
+    request: std::sync::mpsc::Sender<IconJob>,
+    done: std::sync::mpsc::Receiver<(IconJob, Option<IconPixels>)>,
     hits: u64,
     misses: u64,
     /// One log line telling us how long the first icon took to arrive.
@@ -1860,10 +1913,13 @@ const ICON_CACHE_CAP: usize = 256;
 
 impl Icons {
     fn new(ctx: &egui::Context) -> Self {
-        let (request, jobs) = std::sync::mpsc::channel::<String>();
+        let (request, jobs) = std::sync::mpsc::channel();
         let (results, done) = std::sync::mpsc::channel();
-        spawn_icon_worker(ctx.clone(), jobs, results);
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        spawn_icon_worker(ctx.clone(), jobs, results, generation.clone());
         Self {
+            display: icon_display_px(ctx.pixels_per_point()),
+            generation,
             map: std::collections::HashMap::new(),
             order: std::collections::VecDeque::new(),
             pending: std::collections::HashSet::new(),
@@ -1885,16 +1941,38 @@ impl Icons {
         }
         self.misses += 1;
         if !self.pending.contains(key) && !self.missing.contains(key) {
-            if self.request.send(key.to_string()).is_ok() {
+            let job = IconJob {
+                key: key.to_owned(),
+                display: self.display,
+                generation: self.generation.load(Ordering::Relaxed),
+            };
+            if self.request.send(job).is_ok() {
                 self.pending.insert(key.to_string());
             }
         }
         None
     }
 
+    fn invalidate(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.map.clear();
+        self.order.clear();
+        self.missing.clear();
+        self.pending.clear();
+    }
+
     /// Upload whatever the worker finished since the last frame.
     fn drain(&mut self, ctx: &egui::Context) {
-        while let Ok((key, pixels)) = self.done.try_recv() {
+        let display = icon_display_px(ctx.pixels_per_point());
+        if display != self.display {
+            self.display = display;
+            self.invalidate();
+        }
+        while let Ok((job, pixels)) = self.done.try_recv() {
+            if job.generation != self.generation.load(Ordering::Relaxed) {
+                continue;
+            }
+            let key = job.key;
             self.pending.remove(&key);
             match pixels {
                 Some(px) => {
@@ -1943,18 +2021,21 @@ impl Icons {
 /// One thread, one COM apartment, shell calls only — never blocks the UI.
 fn spawn_icon_worker(
     ctx: egui::Context,
-    jobs: std::sync::mpsc::Receiver<String>,
-    results: std::sync::mpsc::Sender<(String, Option<(usize, usize, Vec<u8>)>)>,
+    jobs: std::sync::mpsc::Receiver<IconJob>,
+    results: std::sync::mpsc::Sender<(IconJob, Option<IconPixels>)>,
+    generation: Arc<std::sync::atomic::AtomicU64>,
 ) {
     std::thread::spawn(move || {
         com_init_thread();
-        let px = (ICON_POINTS * ctx.pixels_per_point()).ceil() as u32;
         let mut first = true;
-        while let Ok(target) = jobs.recv() {
+        while let Ok(job) = jobs.recv() {
+            if job.generation != generation.load(Ordering::Relaxed) {
+                continue;
+            }
             let started = std::time::Instant::now();
             // Targets carry %VAR% as often as not (`%WINDIR%`, `%PROGRAMFILES%`).
-            let expanded = exec::expand_env(&target);
-            let pixels = icon_source(&expanded).and_then(|src| icon_pixels(&src, px));
+            let expanded = exec::expand_env(&job.key);
+            let pixels = icon_source(&expanded).and_then(|src| scaled_icon(&src, job.display));
             if first {
                 // The very first shell icon call is what costs: it initialises
                 // the shell imaging machinery. Worth knowing when tuning start-up.
@@ -1965,13 +2046,65 @@ fn spawn_icon_worker(
                     us_since_start()
                 ));
             }
-            if results.send((target, pixels)).is_err() {
+            if results.send((job, pixels)).is_err() {
                 break; // UI gone
             }
             // Wake the UI so the icon appears as soon as it exists.
             ctx.request_repaint();
         }
     });
+}
+
+/// Keep text in place while loading. Snap the texture to the physical pixel
+/// grid even at fractional Windows scaling so the GPU need not resample it.
+fn paint_row_icon(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>, category: &str) {
+    use egui::{Rect, Stroke, StrokeKind, pos2, vec2};
+    let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON_SIZE), egui::Sense::hover());
+    let painter = ui.painter();
+    if let Some(icon) = icon {
+        let scale = ui.ctx().pixels_per_point();
+        let min = pos2((slot.left() * scale).round(), (slot.top() * scale).round()) / scale;
+        let rect = Rect::from_min_size(min, icon.size_vec2() / scale);
+        painter.image(icon.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+        return;
+    }
+
+    let center = slot.center();
+    let stroke = Stroke::new(1.6, pal().text_dim);
+    let at = |x, y| center + vec2(x, y);
+    let line = |a, b| painter.line_segment([a, b], stroke);
+    let outline = |a, b| painter.rect_stroke(Rect::from_min_max(a, b), 2, stroke, StrokeKind::Inside);
+    match category {
+        "网址" => {
+            painter.circle_stroke(center, 10., stroke);
+            painter.add(egui::Shape::ellipse_stroke(center, vec2(4.5, 10.), stroke));
+            line(at(-10., 0.), at(10., 0.));
+        }
+        "目录" | "文件夹" | "定位" => {
+            outline(at(-11., -6.), at(11., 9.));
+            line(at(-10., -6.), at(-10., -9.));
+            line(at(-10., -9.), at(-3., -9.));
+            line(at(-3., -9.), at(0., -6.));
+        }
+        "文件" | "复制" => {
+            outline(at(-8., -11.), at(8., 11.));
+            line(at(-4., -3.), at(4., -3.));
+            line(at(-4., 2.), at(2., 2.));
+        }
+        "命令" => {
+            outline(at(-12., -9.), at(12., 9.));
+            line(at(-7., -4.), at(-3., 0.));
+            line(at(-3., 0.), at(-7., 4.));
+            line(at(0., 4.), at(6., 4.));
+        }
+        _ => {
+            for x in [-10., 2.] {
+                for y in [-10., 2.] {
+                    outline(at(x, y), at(x + 8., y + 8.));
+                }
+            }
+        }
+    }
 }
 
 // ---------- search data structures ----------
@@ -5779,9 +5912,7 @@ impl MxRunApp {
             self.snapshot_list();
         }
         if report.forced {
-            self.icons.map.clear();
-            self.icons.order.clear();
-            self.icons.missing.clear();
+            self.icons.invalidate();
             let note = format!("刷新完成 · 新增 {} 项 · 修复 {} 项 · 仍有 {} 项失效",
                 report.added, report.repaired, self.broken_count);
             log_line(&note);
@@ -7545,20 +7676,20 @@ impl MxRunApp {
                 Color32::TRANSPARENT
             };
             let job = self.name_layout_job(sc);
-            // Category label + emoji are derived from the default action's
+            // Category labels are derived from the default action's
             // effect (there is no stored "kind" any more) — except in `@` mode,
             // where the row is a file on disk and "应用" would be a lie.
-            let (emoji, category) = match item.item.default_action() {
+            let category = match item.item.default_action() {
                 _ if self.file_mode => {
                     let is_dir = self
                         .file_hits
                         .get(sc.idx)
                         .map(|h| h.is_dir)
                         .unwrap_or(false);
-                    file_category(is_dir)
+                    file_category(is_dir).1
                 }
-                Some(a) => (a.effect.icon(), a.effect.label()),
-                None => ("•", "条目"),
+                Some(a) => a.effect.label(),
+                None => "条目",
             };
             let desc = row_detail(&item.item);
             // The complete path, for the rows whose detail line had to be elided
@@ -7571,7 +7702,7 @@ impl MxRunApp {
             let repairing = self.repairing(&item.item.id);
             let broken = item.item.health == Health::Broken;
             // Ask for the icon of this row; the worker delivers it a frame or
-            // two later and the emoji stands in until then.
+            // two later and a vector placeholder stands in until then.
             // Clone the target first: `self.icons` is a mutable borrow while
             // `item` holds an immutable one.
             let icon_target = item.item.icon_target().map(str::to_string);
@@ -7606,21 +7737,7 @@ impl MxRunApp {
                             );
                         },
                     );
-                    match &icon {
-                        // Real shell icon at the display resolution (the texture
-                        // is fetched at ICON_SIZE * pixels_per_point physical
-                        // pixels and drawn at ICON_SIZE points, so it stays sharp
-                        // when scaled).
-                        Some(tex) => {
-                            ui.add(
-                                egui::Image::new(tex)
-                                    .fit_to_exact_size(egui::vec2(ICON_SIZE, ICON_SIZE)),
-                            );
-                        }
-                        None => {
-                            ui.label(RichText::new(emoji).size(ICON_SIZE - 7.0));
-                        }
-                    }
+                    paint_row_icon(ui, icon.as_ref(), category);
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         if broken || repairing {
@@ -9282,6 +9399,39 @@ mod tests {
         assert!(icon_source(&windir).is_some(), "expanded %WINDIR%");
     }
 
+    #[test]
+    fn icon_sizes_follow_monitor_scale() {
+        for (scale, display, source) in [
+            (1.0, 32, 48), (1.25, 40, 64), (1.5, 48, 64), (2.0, 64, 96),
+        ] {
+            assert_eq!(icon_display_px(scale), display);
+            assert_eq!(icon_source_px(display), source);
+        }
+    }
+
+    #[test]
+    fn stale_icon_reply_cannot_replace_a_new_request() {
+        let ctx = egui::Context::default();
+        let mut icons = Icons::new(&ctx);
+        let (tx, rx) = std::sync::mpsc::channel();
+        icons.done = rx;
+        let key = "test".to_string();
+        let previous = IconJob {
+            key: key.clone(),
+            display: icons.display,
+            generation: icons.generation.load(Ordering::Relaxed),
+        };
+        icons.pending.insert(key.clone());
+        icons.display *= 2;
+        icons.drain(&ctx);
+        assert!(icons.pending.is_empty());
+        icons.pending.insert(key.clone());
+        tx.send((previous, None)).unwrap();
+        icons.drain(&ctx);
+        assert!(icons.pending.contains(&key));
+        assert!(!icons.missing.contains(&key));
+    }
+
     /// The shell must actually hand back pixels for the item kinds a launcher
     /// shows. (x86/x64 System32 is redirected for 32-bit builds, which these
     /// are not; the paths below are the 64-bit ones.)
@@ -9328,6 +9478,19 @@ mod tests {
                 "{label}: icon is entirely transparent"
             );
             checked.push(*label);
+        }
+        // The upper white bar of the MxRun logo distinguishes top from bottom.
+        // Supply the built EXE to exercise both embedded ICO and GDI decoding.
+        if let Some(exe) = std::env::var_os("MXRUN_TEST_ICON_EXE") {
+            for display in [32, 40, 48, 64] {
+                let (w, h, pixels) = scaled_icon(std::path::Path::new(&exe), display).unwrap();
+                assert_eq!((w as u32, h as u32), (display, display));
+                let (top, bottom) = pixels.split_at(pixels.len() / 2);
+                let white = |data: &[u8]| data.chunks_exact(4)
+                    .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
+                assert!(white(top) > white(bottom), "{display}px: upside down");
+                assert!(pixels.chunks_exact(4).all(|p| p[..3].iter().all(|c| *c <= p[3])));
+            }
         }
         println!("verified icon types: {checked:?}");
     }

@@ -87,7 +87,7 @@ def scale(canvas: Image.Image, size: int) -> Image.Image:
 
 
 def write_ico(images, path: str) -> None:
-    """手写 ICO：<=48px 用 BMP 条目（兼容性最好），更大的用 PNG 条目。"""
+    """小于 96px 用 BMP 条目，其他尺寸使用 PNG。"""
     entries = []
     for img in images:
         size = img.width
@@ -101,13 +101,11 @@ def write_ico(images, path: str) -> None:
             # BITMAPINFOHEADER，高度写两倍（XOR + AND 蒙版）
             header = struct.pack('<IiiHHIIiiII', 40, size, size * 2, 1, 32, 0,
                                  size * size * 4, 0, 0, 0, 0)
-            pixels = img.convert('RGBA').tobytes()
-            bgra = bytearray(len(pixels))
-            bgra[0::4], bgra[1::4], bgra[2::4], bgra[3::4] = (
-                pixels[2::4], pixels[1::4], pixels[0::4], pixels[3::4])
+            # 正高度的 DIB 从底行开始存储。仅在 ICO 的 BMP 条目里倒序写行。
+            bgra = img.convert('RGBA').tobytes('raw', 'BGRA', 0, -1)
             mask_row = ((size + 31) // 32) * 4
             mask = b'\x00' * (mask_row * size)   # 32bpp 下 alpha 通道说了算，蒙版全 0
-            entries.append((size, header + bytes(bgra) + mask))
+            entries.append((size, header + bgra + mask))
 
     count = len(entries)
     offset = 6 + 16 * count
@@ -137,7 +135,14 @@ def main() -> None:
     for size in PNG_SIZES:
         at(size).save(os.path.join(ICON_DIR, f'mxrun-{size}.png'))
 
-    write_ico([at(s) for s in ICO_SIZES], os.path.join(ICON_DIR, 'mxrun.ico'))
+    ico_path = os.path.join(ICON_DIR, 'mxrun.ico')
+    write_ico([at(s) for s in ICO_SIZES], ico_path)
+    # 逐尺寸解码核对，包括资源管理器和任务栏用的小图标。
+    with Image.open(ico_path) as ico:
+        for size in ICO_SIZES:
+            decoded = ico.ico.getimage((size, size)).convert('RGBA')
+            if decoded.tobytes() != at(size).tobytes():
+                raise ValueError(f'{size}px ICO 与原图像素不一致')
 
     def raw(img, name):
         with open(os.path.join(ASSET_DIR, name), 'wb') as f:
