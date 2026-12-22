@@ -39,7 +39,7 @@ impl MxRunApp {
 
     /// Take over any paths another process handed us.
     pub(crate) fn receive_pending_adds(&mut self, ctx: &egui::Context) {
-        let incoming: Vec<String> = match self.pending_adds.lock() {
+        let incoming: Vec<String> = match self.requests.paths.lock() {
             Ok(mut queue) => std::mem::take(&mut *queue),
             Err(_) => return,
         };
