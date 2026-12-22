@@ -38,6 +38,13 @@ pub(super) fn selected() -> Color32 {
 }
 pub(super) const GOLD: Color32 = Color32::from_rgb(255, 190, 80);
 
+/// egui 0.36 subtracts the theme stroke from padding before applying a
+/// button's custom stroke. Reserve the same space even when not hovered.
+pub(super) fn stable_button_borders(ui: &mut Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_stroke = Stroke::new(widgets.hovered.bg_stroke.width, Color32::TRANSPARENT);
+}
+
 pub(super) fn action(label: &str, primary: bool) -> egui::Button<'_> {
     let color = if primary {
         Color32::from_gray(31)
@@ -150,6 +157,7 @@ impl MxRunApp {
             ("快捷项管理", "设置")
         };
         ui.spacing_mut().item_spacing.y = 0.;
+        stable_button_borders(ui);
         ui.spacing_mut().button_padding = vec2(10., 5.);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.), Sense::hover());
         let p = ui.painter().clone();

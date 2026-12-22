@@ -537,17 +537,19 @@ impl MxRunApp {
                             "扫描并修复"
                         },
                         false,
-                    ),
+                    )
+                    .min_size(vec2(88., 30.)),
                 )
                 .clicked()
             {
                 self.request_refresh(ui.ctx());
             }
-            ui.label(if self.discovery_note.is_empty() {
+            let note = if self.discovery_note.is_empty() {
                 "本次运行尚无扫描结果"
             } else {
                 &self.discovery_note
-            });
+            };
+            ui.add(egui::Label::new(note).truncate());
         });
         ui.label(RichText::new("按真实路径去重，跳过卸载程序和帮助文档。手工添加的条目会保留，主动删除的条目不会再次导入。").size(12.).color(pal().text_dim));
         self.library_tile(ui);

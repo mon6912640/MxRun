@@ -47,6 +47,7 @@ impl MxRunApp {
         let mut apply = false;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::new("manager-dialog")).show(ctx, |ui| {
+            stable_button_borders(ui);
             ui.set_width(430.);
             ui.spacing_mut().item_spacing.y = 8.;
             match &mut dialog {

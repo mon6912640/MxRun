@@ -192,6 +192,70 @@ fn filtered_cleanup_is_atomic_reversible_and_does_not_block_rediscovery() {
 }
 
 #[test]
+fn discovery_row_stays_still_on_hover_and_during_scan() {
+    use crate::ui::{settings::Page, theme::apply_card_style};
+    let dir = std::env::temp_dir().join(format!(
+        "mxrun-discovery-{}-{}",
+        std::process::id(),
+        unix_now_secs()
+    ));
+    let ctx = egui::Context::default();
+    install_cjk_font(&ctx);
+    let store = Store::open_at(dir.clone()).unwrap();
+    let mut app = MxRunApp::from_store(&ctx, store, None, DEFAULT_HOTKEY.into(), false);
+    app.open_settings();
+    app.settings.page = Page::Discovery;
+    app.broken_count = 3;
+    app.discovery_note =
+        "已扫描开始菜单：没有新应用（这次检查了 2 个快捷方式，149 个没变化，用时 587ms）".into();
+    for scale in [1., 1.25, 1.5] {
+        ctx.set_pixels_per_point(scale);
+        let mut frame = |x, busy: bool| {
+            app.discovery_pending = busy.then_some(true);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    crate::SETTINGS_SIZE.into(),
+                )),
+                events: vec![egui::Event::PointerMoved(egui::pos2(x, 173.))],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                apply_card_style(&ctx);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().stroke((1., egui::Color32::WHITE)))
+                    .show(ui, |ui| app.render_settings(ui));
+            });
+            out.textures_delta.clear();
+            let text_pos = |prefix: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t.pos),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            (
+                text_pos("扫描"),
+                text_pos("已扫描开始菜单"),
+                text_pos("按真实路径"),
+            )
+        };
+        frame(50., false);
+        let idle = frame(50., false);
+        for x in [220., 255., 255., 255., 275., 493., 764., 50.] {
+            assert_eq!(frame(x, false), idle, "scale={scale}, pointer x={x}");
+        }
+        let scanning = frame(220., true);
+        assert_eq!(scanning.1, idle.1);
+        assert_eq!(scanning.2, idle.2);
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn launcher_title_actions_restore_search_selection_and_focus() {
     use egui::{Event, Modifiers, PointerButton, pos2};
     let dir = std::env::temp_dir().join(format!(
