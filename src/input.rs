@@ -95,7 +95,8 @@ pub(crate) fn consume_digit(ctx: &egui::Context) -> Option<usize> {
 /// bug waiting (user report, 2026-09-19). Filtering on the real modifier set here
 /// is the fix; the digits that *are* text must reach the box as text.
 pub(crate) fn modifier_is_clean_digit_command(modifiers: &egui::Modifiers) -> bool {
-    if modifiers.shift || modifiers.command {
+    // On Windows egui sets both ctrl and command for a physical Ctrl key.
+    if modifiers.shift || modifiers.mac_cmd || (modifiers.command && !modifiers.ctrl) {
         return false;
     }
     modifiers.ctrl || modifiers.alt

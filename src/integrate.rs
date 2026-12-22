@@ -554,10 +554,22 @@ pub fn disable_autostart() -> Result<(), String> {
 /// an entry pointing at a path that no longer exists, and Windows would either
 /// skip it silently or complain at login.
 pub fn repair_autostart(exe: &Path) -> bool {
-    if autostart_enabled() && !autostart_points_at(exe) {
-        return enable_autostart(exe).is_ok();
-    }
-    false
+    read_reg_string(RUN_KEY, Some(RUN_VALUE))
+        .is_some_and(|cmd| needs_autostart_repair(&cmd, exe))
+        && enable_autostart(exe).is_ok()
+}
+
+// A second portable copy must not take ownership from a working installation.
+// Only repair our own command format, and only when the old file is known gone.
+fn needs_autostart_repair(cmd: &str, exe: &Path) -> bool {
+    let Some((target, args)) = cmd.trim().strip_prefix('"').and_then(|s| s.split_once('"')) else {
+        return false;
+    };
+    let path = Path::new(target);
+    args.trim() == SILENT_FLAG
+        && path.is_absolute()
+        && !target.eq_ignore_ascii_case(&exe.to_string_lossy())
+        && matches!(path.try_exists(), Ok(false))
 }
 
 /// The value of a registry string, or `None` when it is missing or not a
@@ -946,6 +958,17 @@ mod tests {
         let a = item_from_path(r"C:\Tools\App.exe");
         let b = item_from_path(r"c:\tools\app.exe");
         assert_eq!(a.source, b.source);
+    }
+
+    #[test]
+    fn autostart_repair_preserves_another_live_copy() {
+        let live = std::env::current_exe().unwrap();
+        let missing = live.with_extension("missing-mxrun-test");
+        assert!(!needs_autostart_repair(&autostart_command(&live), &missing));
+        assert!(!needs_autostart_repair(&autostart_command(&live), &live));
+        assert!(needs_autostart_repair(&autostart_command(&missing), &live));
+        assert!(!needs_autostart_repair("unknown command", &live));
+        assert!(!needs_autostart_repair(&format!("\"{}\" --other", missing.display()), &live));
     }
 
     /// The autostart command line, which Windows parses: an unquoted path with a

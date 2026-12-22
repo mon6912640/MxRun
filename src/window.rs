@@ -418,64 +418,14 @@ pub(crate) fn close_window() {
     }
 }
 
-/// Is any of this process's top-level windows on screen right now?
-///
-/// Asks Windows by **enumerating windows**, not by looking up "the main window":
-/// started with `--tray`, this process owns ten top-level windows (nine helpers
-/// plus the card), and the class/title lookup behind [`main_hwnd`] was pointing at
-/// a hidden helper — so both the hide and the check were aimed at the wrong window
-/// (measured 2026-09-19: `visible_after=false` in the log while an enumeration
-/// showed `class=W visible=True`).
-pub(crate) fn window_on_screen() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
-    };
-    struct Probe {
-        pid: u32,
-        found: bool,
-    }
-    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
-        let probe = unsafe { &mut *(lparam.0 as *mut Probe) };
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == probe.pid && unsafe { IsWindowVisible(hwnd).as_bool() } {
-            probe.found = true;
-            return windows::core::BOOL(0); // stop early
-        }
-        windows::core::BOOL(1)
-    }
-    let mut probe = Probe {
-        pid: std::process::id(),
-        found: false,
-    };
-    unsafe {
-        let _ = EnumWindows(Some(callback), LPARAM(&mut probe as *mut Probe as isize));
-    }
-    probe.found
-}
-
-/// Hide every visible top-level window this process owns.
-///
-/// The blunt version of [`hide_window`], for the one case where aiming at a single
-/// handle is not reliable: the silent start, where eframe presents a window that
-/// our own lookup does not name.
-pub(crate) fn hide_all_our_windows() {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, ShowWindow,
-    };
-    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
-        let want = unsafe { *(lparam.0 as *const u32) };
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == want && unsafe { IsWindowVisible(hwnd).as_bool() } {
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-        windows::core::BOOL(1)
-    }
-    let pid = std::process::id();
-    unsafe {
-        let _ = EnumWindows(Some(callback), LPARAM(&pid as *const u32 as isize));
+/// During silent startup winit may present the launcher after its initial hide.
+/// Native pop-up menus belong to the same process and must remain visible.
+pub(crate) fn hide_silent_card() {
+    if let Some(hwnd) = main_hwnd()
+        && !window_visible()
+        && unsafe { IsWindowVisible(hwnd).as_bool() }
+    {
+        unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+        log_line("startup: re-hid launcher presented by eframe");
     }
 }

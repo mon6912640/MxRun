@@ -3,8 +3,8 @@ use crate::ui::forms::AddForm;
 use crate::ui::theme::{apply_card_style, apply_theme_choice, pal};
 use crate::window::{
     CARD_RADIUS, FOCUS_EVER_HELD, QUITTING, WAKE_T0_US, anim_ms, apply_backdrop,
-    apply_round_corners, drag_window, foreground_is_ours, hide_all_our_windows, hide_window,
-    main_hwnd, show_window, us_since_start, window_on_screen, window_visible,
+    apply_round_corners, drag_window, foreground_is_ours, hide_silent_card, hide_window,
+    main_hwnd, show_window, us_since_start, window_visible,
 };
 use crate::{
     Color32, Duration, Key, MxRunApp, Ordering, discover, egui, foreground_report, log_line,
@@ -75,6 +75,7 @@ impl eframe::App for MxRunApp {
                 // presenting the window, and "it pops up at login" is the one thing
                 // a silent start must never do.
                 hide_window(&ctx);
+                self.silent_until = Some(std::time::Instant::now() + Duration::from_secs(3));
             } else {
                 show_window(&ctx);
             }
@@ -97,27 +98,13 @@ impl eframe::App for MxRunApp {
 
         // Re-assert the silent start.
         //
-        // Hiding once is not enough: eframe/winit presents the window itself once
-        // creation finishes — about half a second after our first frame, with no
-        // call of ours involved (measured). And the target has to be found by
-        // enumerating windows, because the class/title lookup names a *hidden*
-        // helper in this process (measured: ten top-level windows, one visible).
-        //
-        // Guarded by `WINDOW_VISIBLE`, which is our record of what the user asked
-        // for: a summon flips it and this stops at once. Frames are requested only
-        // during this short hunt, so an idle silent start costs nothing after it.
-        if silent_start() && !window_visible() {
-            if window_on_screen() {
-                hide_all_our_windows();
-                log_line("startup: silent start re-hid a window eframe presented");
-            }
-            if self.silent_until.is_none() {
-                self.silent_until = Some(std::time::Instant::now() + Duration::from_secs(3));
-            }
-            if self
-                .silent_until
-                .is_some_and(|t| std::time::Instant::now() < t)
-            {
+        // Limit the startup watch to the initial hide. A user summon ends it
+        // permanently, even if the user hides the window again immediately.
+        if let Some(until) = self.silent_until {
+            if window_visible() || std::time::Instant::now() >= until {
+                self.silent_until = None;
+            } else {
+                hide_silent_card();
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }

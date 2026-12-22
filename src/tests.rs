@@ -255,10 +255,29 @@ fn token_start_rule() {
     assert!(!is_token_start(pinyin, "sj"));
 }
 
-/// The digit-modifier rule, which a real bug made necessary: `Shift+2` types
-/// `@` (the file-search prefix on this keyboard) and used to run row 2,
-/// because egui's `consume_key(Modifiers::NONE, Key::Num2)` also matches
-/// events that carry *extra* modifiers.
+/// Windows reports both Ctrl and the cross-platform command modifier.
+#[test]
+fn windows_ctrl_digit_is_consumed_once() {
+    let ctx = egui::Context::default();
+    let modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let input = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: Key::Num2,
+            physical_key: Some(Key::Num2),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        assert_eq!(consume_digit(ui.ctx()), Some(1));
+        assert_eq!(consume_digit(ui.ctx()), None);
+    });
+    output.textures_delta.clear();
+}
+
+/// Shift+2 must still type the file-search prefix even when row 2 exists.
 #[test]
 fn shift_digits_are_text_not_commands() {
     use egui::Modifiers;
@@ -275,6 +294,9 @@ fn shift_digits_are_text_not_commands() {
     assert!(!modifier_is_clean_digit_command(&Modifiers::COMMAND));
     // The two AltRun-intended forms still count.
     assert!(modifier_is_clean_digit_command(&Modifiers::CTRL));
+    let windows_ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    assert!(modifier_is_clean_digit_command(&windows_ctrl));
+    assert!(!modifier_is_clean_digit_command(&(windows_ctrl | Modifiers::SHIFT)));
     assert!(modifier_is_clean_digit_command(&Modifiers::ALT));
 }
 
