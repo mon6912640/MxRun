@@ -206,14 +206,14 @@ impl MxRunApp {
     ///   to Everything after [`FILE_DEBOUNCE_MS`], so typing "report" is one
     ///   process, not six.
     pub(crate) fn refresh_file_rows(&mut self) {
-        self.file_rows.clear();
-        self.results.clear();
-        let query = Prefix::Files.strip(&self.input).to_string();
+        self.files.rows.clear();
+        self.list.results.clear();
+        let query = Prefix::Files.strip(&self.list.input).to_string();
 
         if !self.search_tools.any() {
             let msg = "找不到 es.exe 或 ae.exe —— 设置 → 文件搜索 里有下载和设置指引";
-            self.file_error = Some(msg.to_string());
-            self.file_hits.clear();
+            self.files.error = Some(msg.to_string());
+            self.files.hits.clear();
             // The status bar says it too: that is where the eye lands first.
             self.note_status(format!("文件搜索不可用：{msg}"));
             return;
@@ -221,8 +221,8 @@ impl MxRunApp {
 
         if query.is_empty() {
             // Recently opened files: the launcher's own memory, no disk search.
-            self.file_pending = None;
-            self.file_error = None;
+            self.files.pending = None;
+            self.files.error = None;
             // The list is about to stop being a search answer, so the "which
             // query do these hits belong to" marker has to be dropped with it.
             // Left behind, it made re-typing the query you searched last time
@@ -231,15 +231,15 @@ impl MxRunApp {
             // box, type @hljy again, nothing happens, add a '-' and it works"
             // (2026-11-02). Only the dash changed the query, which is what
             // finally armed a search.
-            self.file_answered.clear();
-            let mut recent: Vec<(String, u32, u64)> = self
-                .file_opened
+            self.files.answered.clear();
+            let mut recent: Vec<(String, u32, u64)> = self.files
+                .opened
                 .iter()
                 .map(|(path, count)| (path.clone(), *count, 0u64))
                 .collect();
             recent.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             recent.truncate(FILE_ROWS);
-            self.file_hits = recent
+            self.files.hits = recent
                 .into_iter()
                 .map(|(path, _, _)| filesearch::FileHit {
                     is_dir: std::path::Path::new(&path).is_dir(),
@@ -247,23 +247,23 @@ impl MxRunApp {
                     modified: 0,
                 })
                 .collect();
-            let status = if self.file_hits.is_empty() {
+            let status = if self.files.hits.is_empty() {
                 format!("文件搜索 · 输入关键字开始搜索（{} 索引）", self.file_index_name())
             } else {
-                format!("文件搜索 · 最近打开过的 {} 个文件", self.file_hits.len())
+                format!("文件搜索 · 最近打开过的 {} 个文件", self.files.hits.len())
             };
             self.note_status(status);
         } else {
             // A query that is neither answered nor in flight needs its debounce
             // clock started. Doing it here as well as in `poll_file_search`
             // covers the frame where the input changed but the poll ran first.
-            if self.file_answered != query && self.file_job.is_none() {
+            if self.files.answered != query && self.files.job.is_none() {
                 // The previous query's failure says nothing about this one; a
                 // stale error would be shown as this query's answer.
-                self.file_error = None;
-                match &self.file_pending {
+                self.files.error = None;
+                match &self.files.pending {
                     Some((pending, _)) if *pending == query => {}
-                    _ => self.file_pending = Some((query.clone(), std::time::Instant::now())),
+                    _ => self.files.pending = Some((query.clone(), std::time::Instant::now())),
                 }
             }
             // One status for all three cases, derived from the state itself —
@@ -273,7 +273,7 @@ impl MxRunApp {
             self.note_status(status);
             // The launcher can hand off a query directly, without first
             // showing bare '@'. Don't offer rows from a previous search.
-            if self.file_answered != query {
+            if self.files.answered != query {
                 return;
             }
         }
@@ -285,23 +285,23 @@ impl MxRunApp {
     /// Whose index `@` mode searches, for the status texts: anything's when
     /// `ae.exe` answered last or is the only tool, Everything's otherwise.
     pub(crate) fn file_index_name(&self) -> &'static str {
-        let ae = self.file_engine == Some(filesearch::Engine::Ae)
+        let ae = self.files.engine == Some(filesearch::Engine::Ae)
             || (self.search_tools.es.is_none() && self.search_tools.ae.is_some());
         if ae { "anything" } else { "Everything" }
     }
 
     pub(crate) fn file_status(&self, query: &str) -> String {
-        if let Some(err) = &self.file_error {
+        if let Some(err) = &self.files.error {
             return format!("文件搜索失败：{err}");
         }
-        if self.file_answered == query {
-            return if self.file_hits.is_empty() {
+        if self.files.answered == query {
+            return if self.files.hits.is_empty() {
                 format!("没有匹配的文件（{} 索引里没找到）", self.file_index_name())
-            } else if self.file_engine == Some(filesearch::Engine::Ae) && self.search_tools.es.is_some() {
+            } else if self.files.engine == Some(filesearch::Engine::Ae) && self.search_tools.es.is_some() {
                 // es.exe is there but failed: say who stood in for it.
-                format!("{} 个结果 · es.exe 不可用，来自 ae.exe · {}", self.file_hits.len(), Prefix::Files.hint())
+                format!("{} 个结果 · es.exe 不可用，来自 ae.exe · {}", self.files.hits.len(), Prefix::Files.hint())
             } else {
-                format!("{} 个结果 · {}", self.file_hits.len(), Prefix::Files.hint())
+                format!("{} 个结果 · {}", self.files.hits.len(), Prefix::Files.hint())
             };
         }
         format!("文件搜索「{query}」· 搜索中…")
@@ -312,39 +312,39 @@ impl MxRunApp {
     /// frames that set it are visible (2026-10-13).
     pub(crate) fn note_status(&mut self, status: String) {
         if self.status != status {
-            if self.file_mode {
+            if self.files.active {
                 log_line(&format!("status: {:?} -> {:?}", self.status, status));
             }
             self.status = status;
         }
     }
 
-    /// Rows for `self.file_hits`, as transient [`Indexed`] entries.
+    /// Rows for `self.files.hits`, as transient [`Indexed`] entries.
     ///
     /// Rows and their `Scored` index list are built **together and assigned
-    /// together**. The previous version pushed onto `self.results` while
+    /// together**. The previous version pushed onto `self.list.results` while
     /// `refresh_search` cleared it, so during typing the two could disagree: the
     /// list shrank to 7 hits while `results` still held indices from the previous
     /// 40-hit answer, and the renderer's `file_rows[sc.idx]` panicked with
     /// `the len is 7 but the index is 7` — killing the process on the spot
     /// (user report: "输入 @ever 就会退出", 2026-09-19).
     pub(crate) fn build_file_rows(&mut self) {
-        let (rows, scores) = file_rows_for(&self.file_hits, &self.file_opened);
-        self.file_rows = rows;
-        self.results = scores;
-        self.selected = self.selected.min(self.results.len().saturating_sub(1));
+        let (rows, scores) = file_rows_for(&self.files.hits, &self.files.opened);
+        self.files.rows = rows;
+        self.list.results = scores;
+        self.list.selected = self.list.selected.min(self.list.results.len().saturating_sub(1));
     }
 
     /// Fire the debounced query and pick up finished answers. Called once per
     /// frame while `@` mode is on.
     pub(crate) fn poll_file_search(&mut self, ctx: &egui::Context) {
         // 1. Finished answers.
-        if let Some(rx) = &self.file_job {
+        if let Some(rx) = &self.files.job {
             match rx.try_recv() {
                 Ok((query, result)) => {
-                    self.file_job = None;
+                    self.files.job = None;
                     // Drop answers for text the user has already moved past.
-                    if Prefix::Files.strip(&self.input) == query {
+                    if Prefix::Files.strip(&self.list.input) == query {
                         self.apply_file_result(query, result);
                     } else {
                         // ⚠️ The answer was for text that is already gone — drop it,
@@ -356,35 +356,35 @@ impl MxRunApp {
                         // user waits. The result was a status bar stuck on 搜索中… that
                         // only resolved after another keystroke or backspace
                         // (user report 2026-10-13: "打字打得快的话，状态栏会一直显示搜索中").
-                        let current = Prefix::Files.strip(&self.input).to_string();
+                        let current = Prefix::Files.strip(&self.list.input).to_string();
                         log_line(&format!(
                             "files: dropped stale {:?}, re-arming {:?}",
                             query, current
                         ));
-                        self.file_pending = Some((current, std::time::Instant::now()));
+                        self.files.pending = Some((current, std::time::Instant::now()));
                         ctx.request_repaint_after(Duration::from_millis(FILE_DEBOUNCE_MS));
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.file_job = None;
-                    self.file_error = Some("文件搜索线程意外结束".to_string());
+                    self.files.job = None;
+                    self.files.error = Some("文件搜索线程意外结束".to_string());
                 }
             }
         }
         // 2. The debounce clock.
-        if self.file_job.is_none()
-            && let Some((query, started)) = self.file_pending.clone()
+        if self.files.job.is_none()
+            && let Some((query, started)) = self.files.pending.clone()
             && started.elapsed() >= Duration::from_millis(FILE_DEBOUNCE_MS)
-            && Prefix::Files.strip(&self.input) == query
+            && Prefix::Files.strip(&self.list.input) == query
         {
-            self.file_pending = None;
+            self.files.pending = None;
             log_line(&format!("files: sending {:?}", query));
             self.start_file_search(ctx, query);
         }
         // While something is in flight, keep the frames coming so the answer is
         // picked up without another keystroke.
-        if self.file_job.is_some() || self.file_pending.is_some() {
+        if self.files.job.is_some() || self.files.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
     }
@@ -398,7 +398,7 @@ impl MxRunApp {
         let tools = self.search_tools.clone();
         let exclusions = self.file_exclusions.clone();
         let exclusions_on = self.file_exclusions_on;
-        let opened = self.file_opened.clone();
+        let opened = self.files.opened.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let q = query.clone();
@@ -417,40 +417,40 @@ impl MxRunApp {
             let _ = tx.send((q, result));
             ctx.request_repaint();
         });
-        self.file_job = Some(rx);
+        self.files.job = Some(rx);
     }
 
     pub(crate) fn apply_file_result(&mut self, query: String, result: Result<(Vec<filesearch::FileHit>, filesearch::Engine), String>) {
         match result {
             Ok((hits, engine)) => {
                 log_line(&format!("files: {:?} -> {} hits ({})", query, hits.len(), engine.exe_name()));
-                self.file_error = None;
-                self.file_engine = Some(engine);
-                self.file_hits = hits;
+                self.files.error = None;
+                self.files.engine = Some(engine);
+                self.files.hits = hits;
             }
             Err(why) => {
                 log_line(&format!("files: {:?} failed: {why}", query));
-                self.file_error = Some(why);
-                self.file_hits.clear();
+                self.files.error = Some(why);
+                self.files.hits.clear();
             }
         }
-        self.file_answered = query;
-        self.selected = 0;
+        self.files.answered = query;
+        self.list.selected = 0;
         self.build_file_rows();
         // One derivation for the status text (`file_status`), not a second copy
         // of the same if/else: two writers is how the bar got stuck on 搜索中…
         // in the first place (2026-10-13).
-        let status = self.file_status(&self.file_answered.clone());
+        let status = self.file_status(&self.files.answered.clone());
         self.note_status(status);
     }
 
     /// `Ctrl+C` in `@` mode: the file's full path (what you paste into another
     /// program, and the only sensible thing to copy from a file row).
     pub(crate) fn copy_file_path(&mut self) {
-        let Some(hit) = self
+        let Some(hit) = self.list
             .results
-            .get(self.selected)
-            .and_then(|sc| self.file_hits.get(sc.idx))
+            .get(self.list.selected)
+            .and_then(|sc| self.files.hits.get(sc.idx))
             .cloned()
         else {
             return;
@@ -468,7 +468,7 @@ impl MxRunApp {
     /// an `.exe`/`.lnk` runs, anything else opens in its default program) and
     /// count the open, so the next search ranks it higher.
     pub(crate) fn open_file_index(&mut self, idx: usize, ctx: &egui::Context) {
-        let Some(hit) = self.file_hits.get(idx).cloned() else {
+        let Some(hit) = self.files.hits.get(idx).cloned() else {
             return;
         };
         if std::env::var_os("MXRUN_SELFTEST_DRYRUN").is_some() {
@@ -480,10 +480,10 @@ impl MxRunApp {
                 // Remembered as a *file* open: `frec:file:<path>` is a separate
                 // namespace from the item frecency, so the item list stays clean.
                 self.store.bump_frecency(&format!("file:{}", hit.path));
-                self.file_opened = self.store.file_open_counts();
+                self.files.opened = self.store.file_open_counts();
                 log_line(&format!("files: opened {:?}", hit.path));
                 self.status = format!("已打开：{}", hit.path);
-                self.input.clear();
+                self.list.input.clear();
                 self.refresh_search();
                 hide_window(ctx);
             }
@@ -496,7 +496,7 @@ impl MxRunApp {
 
     /// `Ctrl+Enter` on a file row: show it in Explorer with the file selected.
     pub(crate) fn reveal_file_index(&mut self, idx: usize) {
-        let Some(hit) = self.file_hits.get(idx).cloned() else {
+        let Some(hit) = self.files.hits.get(idx).cloned() else {
             return;
         };
         match exec::run(
@@ -517,7 +517,7 @@ impl MxRunApp {
     /// back to becomes a command with a keyword, through the same add form
     /// everything else uses.
     pub(crate) fn pin_file_index(&mut self, idx: usize) {
-        let Some(hit) = self.file_hits.get(idx).cloned() else {
+        let Some(hit) = self.files.hits.get(idx).cloned() else {
             return;
         };
         self.add = Some(AddForm::blank(&hit.path));

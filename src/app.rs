@@ -1,4 +1,6 @@
 //! Shared application state, startup and cross-page operations.
+mod state;
+use state::*;
 mod actions;
 mod diagnostics;
 mod frame;
@@ -17,18 +19,19 @@ pub(crate) struct DiscoveryState {
 }
 
 pub(crate) struct MxRunApp {
+    pub(crate) files: FilesState,
+    pub(crate) settings: SettingsState,
+    pub(crate) manager: ManagerState,
+    pub(crate) list: ListState,
     pub(crate) store: Store,
     pub(crate) items: Vec<Indexed>,
     /// Shell icons for the rows being drawn: fetched on demand by a worker
     /// thread, cached with a cap (see [`Icons`]).
     pub(crate) icons: Icons,
     matcher: Matcher,
-    pub(crate) input: String,
-    pub(crate) results: Vec<Scored>,
     /// Open parameter prompt (P1-1); replaces the search box while it lives.
     pub(crate) prompt: Option<Prompt>,
     pub(crate) calc_result: Option<String>,
-    pub(crate) selected: usize,
     /// Card opacity, `MXRUN_CARD_ALPHA` (0-255). **Default 255 = opaque**: a
     /// translucent card let the desktop bleed through and made the list tiring
     /// to read (reported 2026-09-19). 235 was the old look.
@@ -40,8 +43,6 @@ pub(crate) struct MxRunApp {
     /// grace period so a failed SetForegroundWindow cannot cause a show/hide
     /// flicker.
     shown_at: Option<std::time::Instant>,
-    // settings view
-    pub(crate) view_settings: bool,
     pub(crate) requests: tray::Requests,
     /// Open add / edit card. Replaces the whole window content while it lives.
     pub(crate) add: Option<AddForm>,
@@ -49,13 +50,7 @@ pub(crate) struct MxRunApp {
     pub(crate) toast: Option<Toast>,
     /// First-run question: "shall MxRun join the right-click menu?"
     pub(crate) ask_integration: bool,
-    /// Manager view (`快捷项管理`): every item, filterable, with edit/delete.
-    pub(crate) manage: bool,
 
-    /// Id armed by the first `Delete` — the confirmation, without a modal.
-    pub(crate) pending_delete: Option<String>,
-    /// Manager filter: `None` = everything, otherwise one side of the list.
-    pub(crate) manage_source: Option<SourceFilter>,
     /// Auto-discovery (P0-4): shared with the scan thread.
     pub(crate) discovery: Arc<Mutex<DiscoveryState>>,
     /// Scan once the first frame is on screen; cleared afterwards.
@@ -64,8 +59,6 @@ pub(crate) struct MxRunApp {
     pub(crate) refresh_note: Option<(std::time::Instant, String)>,
     /// Last discovery outcome, for the settings page.
     pub(crate) discovery_note: String,
-    /// `Ctrl+L`: show only recently used items (AltRun's 最近列表).
-    pub(crate) recent_only: bool,
     /// The box holds a `=` expression: no list, just a result.
     pub(crate) calc_mode: bool,
     /// The user's theme choice (`theme` in the config table).
@@ -77,15 +70,6 @@ pub(crate) struct MxRunApp {
     anim_dy: f32,
     /// One-shot flag for the `MXRUN_SELFTEST_RECTS` bookkeeping.
     logged_drag_rect: bool,
-    /// Which row the pointer was over last frame — only for the faint hover
-    /// tint. It deliberately does **not** move the selection.
-    pub(crate) hover_row: Option<usize>,
-    /// The list one keystroke ago (`ListSnapshot`) — what a trailing digit
-    /// points at.
-    prev_list: ListSnapshot,
-    /// Set when the selection moved by keyboard, so the list can scroll it back
-    /// into view (the launcher list scrolls now that eight rows no longer fit).
-    pub(crate) scroll_selected: bool,
     /// This process was started *by* an add request (right-click → 发送到 while
     /// nothing was running). Only then does the "MxRun is now resident" note
     /// make sense.
@@ -94,8 +78,6 @@ pub(crate) struct MxRunApp {
     pub(crate) add_note_shown: bool,
     /// Window size the app last applied, so it only resizes on a mode change.
     applied_size: [f32; 2],
-    pub(crate) capturing_hotkey: bool,
-    pub(crate) pending_hotkey: Option<String>,
     pub(crate) hotkey_str: String,
     pub(crate) hotkey_manager: GlobalHotKeyManager,
     _tray: TrayIcon,
@@ -105,49 +87,13 @@ pub(crate) struct MxRunApp {
     pub(crate) broken_count: usize,
     /// Deadline for the silent start's window hunt (see the note in `update`).
     silent_until: Option<std::time::Instant>,
-    /// The "已删除" panel is open (manager view).
-    pub(crate) view_deleted: bool,
-    /// Cached `deleted_sources()` for that panel — reading it per frame would
-    /// scan the meta table during painting.
-    pub(crate) deleted_rows: Vec<store::DeletedSource>,
 
-    // ----- `@` file search (transient rows, never in the database) -----
-    /// True while the box holds a `@` query: rows come from `file_rows`.
-    pub(crate) file_mode: bool,
-    /// Transient rows for the current `@` query.
-    pub(crate) file_rows: Vec<Indexed>,
-    /// The hits themselves, kept so the row actions know the path and whether it
-    /// is a folder.
-    pub(crate) file_hits: Vec<filesearch::FileHit>,
-    /// Why the last file query failed (missing `es.exe`, timeout, …). Shown
-    /// instead of an empty list: "nothing found" and "search is broken" must not
-    /// look alike.
-    pub(crate) file_error: Option<String>,
-    /// The query `file_rows` answers — stale answers are dropped by comparing.
-    pub(crate) file_answered: String,
-    /// Query waiting out the debounce.
-    pub(crate) file_pending: Option<(String, std::time::Instant)>,
-    /// In-flight search: a background thread that cannot be cancelled, only
-    /// ignored (the query it was asked for travels with the answer).
-    pub(crate) file_job: Option<std::sync::mpsc::Receiver<(String, Result<(Vec<filesearch::FileHit>, filesearch::Engine), String>)>>,
     /// Where `es.exe` / `ae.exe` are; `es.exe` is asked first, `ae.exe` when it
     /// is missing or fails.
     pub(crate) search_tools: filesearch::SearchTools,
-    /// Which tool answered the last file query (the status bar names `ae.exe`
-    /// so a silent fallback is not a mystery).
-    pub(crate) file_engine: Option<filesearch::Engine>,
-    /// The settings page's 测试 verdicts, one per tool found.
-    pub(crate) tool_checks: Vec<(filesearch::Engine, Result<String, String>)>,
-    /// Probe running in the background for the settings page.
-    pub(crate) tool_check_job: Option<std::sync::mpsc::Receiver<Vec<(filesearch::Engine, Result<String, String>)>>>,
-    /// The settings page's manual-path boxes, kept across frames.
-    pub(crate) es_path_edit: String,
-    pub(crate) ae_path_edit: String,
     /// Noise-exclusion fragments and whether the filter is on (settings).
     pub(crate) file_exclusions: Vec<String>,
     pub(crate) file_exclusions_on: bool,
-    /// How often MxRun opened each file (`frec:file:`), for the ranking.
-    pub(crate) file_opened: std::collections::HashMap<String, u32>,
     /// One-off log of when the first frame rendered (cold-start breakdown).
     first_frame_logged: bool,
     /// The app mark on the settings page, uploaded the first time that page opens.
@@ -271,27 +217,21 @@ impl MxRunApp {
         let (tray, requests) = tray::install(&cc.egui_ctx)?;
 
         let mut app = Self {
+            files: FilesState::default(),
+            settings: SettingsState {
+                es_path_edit: store.get_config("es_path").unwrap_or_default().to_string(),
+                ae_path_edit: store.get_config("ae_path").unwrap_or_default().to_string(),
+                ..Default::default()
+            },
+            manager: ManagerState::default(),
+            list: ListState::default(),
             items: Vec::new(),
             silent_until: None,
             broken_count: 0,
-            view_deleted: false,
-            deleted_rows: Vec::new(),
-            file_mode: false,
-            file_rows: Vec::new(),
-            file_hits: Vec::new(),
-            file_error: None,
-            file_answered: String::new(),
-            file_pending: None,
-            file_job: None,
             search_tools: filesearch::SearchTools::discover(
                 store.get_config("es_path").as_deref(),
                 store.get_config("ae_path").as_deref(),
             ),
-            file_engine: None,
-            tool_checks: Vec::new(),
-            tool_check_job: None,
-            es_path_edit: store.get_config("es_path").unwrap_or_default().to_string(),
-            ae_path_edit: store.get_config("ae_path").unwrap_or_default().to_string(),
             file_exclusions: store
                 .get_config("file_exclude")
                 .map(|s| split_exclusions(&s))
@@ -307,14 +247,10 @@ impl MxRunApp {
                 .get_config("file_exclude_on")
                 .map(|v| v != "0")
                 .unwrap_or(true),
-            file_opened: std::collections::HashMap::new(),
             icons: Icons::new(&cc.egui_ctx),
             matcher: Matcher::new(Config::DEFAULT),
-            input: String::new(),
-            results: Vec::new(),
             prompt: None,
             calc_result: None,
-            selected: 0,
             theme: ThemeChoice::parse(
                 &store
                     .get_config(THEME_KEY)
@@ -335,14 +271,10 @@ impl MxRunApp {
             // (leaving it None here meant the check stayed dormant until the
             // window had been hidden and re-shown at least once).
             shown_at: Some(std::time::Instant::now()),
-            view_settings: false,
             requests,
             add: None,
             toast: None,
             ask_integration,
-            manage: false,
-            pending_delete: None,
-            manage_source: None,
             discovery: Arc::new(Mutex::new(DiscoveryState::default())),
             // Auto-discovery is on by default (user's call, 2026-09-17); a
             // stored "0" turns it off. The first scan is deferred to the first
@@ -352,20 +284,14 @@ impl MxRunApp {
             discovery_note: String::new(),
             repair: None,
             refresh_note: None,
-            recent_only: false,
             calc_mode: false,
             anim: None,
             anim_t: 1.0,
             anim_dy: 0.0,
             logged_drag_rect: false,
-            hover_row: None,
-            prev_list: ListSnapshot::default(),
-            scroll_selected: false,
             cold_start_add: false,
             add_note_shown: false,
             applied_size: LAUNCHER_SIZE,
-            capturing_hotkey: false,
-            pending_hotkey: None,
             status: String::new(),
             first_frame_logged: false,
             logo: None,
@@ -381,7 +307,7 @@ impl MxRunApp {
         app.rebuild_index(&cc.egui_ctx);
         // Files this launcher opened before: used by `@` mode's ranking and by
         // its "recently opened" list when the query is empty.
-        app.file_opened = app.store.file_open_counts();
+        app.files.opened = app.store.file_open_counts();
         app.refresh_search();
 
         // Where the card was last left (AltRun's WinTop/WinLeft): the hotkey
@@ -455,14 +381,14 @@ impl MxRunApp {
         if self.calc_mode {
             return Some((Prefix::Calc.label(), pal().ok));
         }
-        if self.file_mode {
+        if self.files.active {
             // Amber, not green: this mode reaches outside the launcher's own list.
             return Some((Prefix::Files.label(), pal().accent));
         }
-        if self.recent_only {
+        if self.list.recent_only {
             return Some(("最近列表", pal().accent));
         }
-        if self.input.contains('#') {
+        if self.list.input.contains('#') {
             return Some((Prefix::RowSelector.label(), pal().accent));
         }
         None
@@ -475,11 +401,11 @@ impl MxRunApp {
     pub(crate) fn apply_window_size(&mut self, ctx: &egui::Context) {
         let want = if self.add.is_some() || self.toast.is_some() || self.ask_integration {
             ADD_SIZE
-        } else if self.manage {
+        } else if self.manager.active {
             MANAGER_SIZE
-        } else if self.view_settings {
+        } else if self.settings.visible {
             SETTINGS_SIZE
-        } else if self.file_mode {
+        } else if self.files.active {
             // `@` mode gets a taller card: the whole point of searching the disk
             // is seeing several answers at once (user's choice, 2026-09-19).
             file_card_size()
@@ -569,8 +495,8 @@ impl MxRunApp {
         let Some(output) = output else {
             return;
         };
-        let selected = if self.manage {
-            self.results.get(self.selected).and_then(|r| self.items.get(r.idx)).map(|i| i.item.id.clone())
+        let selected = if self.manager.active {
+            self.list.results.get(self.list.selected).and_then(|r| self.items.get(r.idx)).map(|i| i.item.id.clone())
         } else {
             self.selected_launcher_item().map(|item| item.id.clone())
         };
@@ -583,7 +509,7 @@ impl MxRunApp {
         if let Some(id) = selected {
             self.select_id(&id);
         }
-        if !self.file_mode && !self.calc_mode && !self.manage {
+        if !self.files.active && !self.calc_mode && !self.manager.active {
             self.snapshot_list();
         }
         if report.forced {

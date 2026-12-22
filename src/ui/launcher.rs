@@ -3,8 +3,8 @@ use crate::*;
 impl MxRunApp {
     fn name_layout_job(&self, sc: &Scored) -> LayoutJob {
         // `get`, never `[]`: a stale index must draw nothing, not kill the app.
-        let Some(item) = (if self.file_mode {
-            self.file_rows.get(sc.idx)
+        let Some(item) = (if self.files.active {
+            self.files.rows.get(sc.idx)
         } else {
             self.items.get(sc.idx)
         }) else {
@@ -73,7 +73,7 @@ impl MxRunApp {
             return;
         }
         // The manager: the same window, showing everything instead of results.
-        if self.manage {
+        if self.manager.active {
             self.render_manager(ui);
             return;
         }
@@ -140,7 +140,7 @@ impl MxRunApp {
             }
         });
         ui.add_space(3.0);
-        let resp = search_box::show(ui, &mut self.input);
+        let resp = search_box::show(ui, &mut self.list.input);
         if self.want_focus {
             resp.request_focus();
             self.want_focus = false;
@@ -159,7 +159,7 @@ impl MxRunApp {
         let status_rect = self.render_status_bar(ui);
 
         // --- Calculator result ---
-        if self.calc_mode && self.calc_result.is_none() && !calc_expression(&self.input).is_empty() {
+        if self.calc_mode && self.calc_result.is_none() && !calc_expression(&self.list.input).is_empty() {
             // A `=` mode with nothing to show: say what it wants rather than
             // falling through to "no matches".
             ui.label(
@@ -182,34 +182,34 @@ impl MxRunApp {
         // The empty-state message goes *before* the scroll area: with
         // `auto_shrink(false)` the area takes every pixel left, so anything
         // drawn after it would be pushed off the card.
-        if self.results.is_empty() && self.calc_result.is_none() && !self.calc_mode {
-            if !self.file_mode {
-                if self.recent_only {
+        if self.list.results.is_empty() && self.calc_result.is_none() && !self.calc_mode {
+            if !self.files.active {
+                if self.list.recent_only {
                     ui.label("最近 7 天没有使用记录");
-                } else if self.input.trim().is_empty() {
+                } else if self.list.input.trim().is_empty() {
                     ui.label("按 Insert 新建快捷项");
-                } else if search_box::offer_files(ui, &mut self.input, &resp) {
-                    self.selected = 0;
+                } else if search_box::offer_files(ui, &mut self.list.input, &resp) {
+                    self.list.selected = 0;
                     self.refresh_search();
                     self.after_query_change(ctx);
                 }
                 return;
             }
-            let query = Prefix::Files.strip(&self.input);
-            let (text, color) = match &self.file_error {
+            let query = Prefix::Files.strip(&self.list.input);
+            let (text, color) = match &self.files.error {
                 Some(err) => (err.clone(), pal().danger),
                 None if query.is_empty() => (
                     format!("文件搜索 · 使用 {} 索引", self.file_index_name()),
                     pal().text_dim,
                 ),
-                None if self.file_answered != query => ("正在搜索文件…".to_string(), pal().text_dim),
+                None if self.files.answered != query => ("正在搜索文件…".to_string(), pal().text_dim),
                 None => (
                     format!("没有匹配的文件（{} 索引里没找到）", self.file_index_name()),
                     pal().text_dim,
                 ),
             };
             ui.label(RichText::new(text).size(13.0).color(color));
-            if self.file_error.is_some() {
+            if self.files.error.is_some() {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("设置 → 文件搜索 里有指引：es.exe 用不了时可以改用 anything 的 ae.exe")
@@ -228,11 +228,11 @@ impl MxRunApp {
         let mut run_now: Option<usize> = None;
         let mut menu_action: Option<(usize, MenuAction, Option<String>)> = None;
         let mut drag_now = false;
-        let scroll_selected = std::mem::take(&mut self.scroll_selected);
+        let scroll_selected = std::mem::take(&mut self.list.scroll_selected);
         // Hover is drawn from the previous frame's state: the background has to
         // be painted before the row's `Response` exists. One frame of lag on a
         // faint tint is invisible.
-        let hover_row = self.hover_row;
+        let hover_row = self.list.hover_row;
         let mut hovered_next = None;
         let list_area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -244,20 +244,20 @@ impl MxRunApp {
                 ..Default::default()
             })
             .show(ui, |ui| {
-        for row in 0..self.results.len() {
-            let sc = &self.results[row];
+        for row in 0..self.list.results.len() {
+            let sc = &self.list.results[row];
             // A field slice, not `self.row(..)`: a method call borrows all of
             // `self`, and this body needs `self.icons` mutably at the same time.
             // `get` + `continue`: this is the line that used to panic and take the
             // process with it when `results` and `file_rows` disagreed.
-            let Some(item) = (if self.file_mode {
-                self.file_rows.get(sc.idx)
+            let Some(item) = (if self.files.active {
+                self.files.rows.get(sc.idx)
             } else {
                 self.items.get(sc.idx)
             }) else {
                 continue;
             };
-            let selected = row == self.selected;
+            let selected = row == self.list.selected;
             let bg = if selected {
                 pal().selected_bg
             } else if hover_row == Some(row) {
@@ -272,9 +272,9 @@ impl MxRunApp {
             // effect (there is no stored "kind" any more) — except in `@` mode,
             // where the row is a file on disk and "应用" would be a lie.
             let category = match item.item.default_action() {
-                _ if self.file_mode => {
-                    let is_dir = self
-                        .file_hits
+                _ if self.files.active => {
+                    let is_dir = self.files
+                        .hits
                         .get(sc.idx)
                         .map(|h| h.is_dir)
                         .unwrap_or(false);
@@ -286,8 +286,8 @@ impl MxRunApp {
             let desc = row_detail(&item.item);
             // The complete path, for the rows whose detail line had to be elided
             // (the user asked why the path was cut short, 2026-09-19).
-            let full_path = if self.file_mode {
-                self.file_hits.get(sc.idx).map(|h| h.path.clone())
+            let full_path = if self.files.active {
+                self.files.hits.get(sc.idx).map(|h| h.path.clone())
             } else {
                 None
             };
@@ -443,21 +443,21 @@ impl MxRunApp {
         }
         });
         self.check_status_overlap(status_rect, list_area.inner_rect);
-        self.hover_row = hovered_next;
+        self.list.hover_row = hovered_next;
         if drag_now && let Some(hwnd) = main_hwnd() {
             drag_window(hwnd);
             self.save_position();
         }
         if let Some(row) = clicked {
             // Select only — running is the double click below.
-            self.selected = row;
+            self.list.selected = row;
         }
         if let Some(row) = run_now {
-            self.selected = row;
+            self.list.selected = row;
             self.execute_selected(ctx);
         }
         if let Some((row, action, path)) = menu_action {
-            self.selected = row;
+            self.list.selected = row;
             match action {
                 MenuAction::Edit => self.open_edit(),
                 MenuAction::Delete => {
@@ -478,7 +478,7 @@ impl MxRunApp {
     pub(crate) fn request_refresh(&mut self, ctx: &egui::Context) {
         self.repair = None;
         self.refresh_note = None;
-        self.pending_delete = None;
+        self.list.pending_delete = None;
         self.reset_status();
         if !self.discovery.lock().is_ok_and(|g| g.running && g.forced) {
             self.discovery_pending = Some(true);
@@ -497,7 +497,7 @@ impl MxRunApp {
         let selected = self.selected_launcher_item();
         let broken = selected.is_some_and(|i| i.health == Health::Broken);
         let repairing = selected.is_some_and(|i| self.repairing(&i.id));
-        let confirm = selected.is_some_and(|i| self.pending_delete.as_ref() == Some(&i.id));
+        let confirm = selected.is_some_and(|i| self.list.pending_delete.as_ref() == Some(&i.id));
         let scanning = self.discovery_pending == Some(true)
             || self.discovery.try_lock().is_ok_and(|g| g.running && g.forced);
         let note = self.refresh_note.as_ref().filter(|(until, _)| *until > std::time::Instant::now());

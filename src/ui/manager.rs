@@ -100,14 +100,11 @@ impl MxRunApp {
     /// score gate, a scrollbar instead of a cap. The filter box is the familiar
     /// search box, so narrowing 59 rows works the way everything else does.
     pub(crate) fn enter_manage(&mut self, ctx: &egui::Context) {
-        if self.manage {
+        if self.manager.active {
             return;
         }
         log_line(&format!("manage: open ({} items)", self.items.len()));
-        self.manage = true;
-        self.input.clear();
-        self.pending_delete = None;
-        self.selected = 0;
+        self.manager.set_active(true, &mut self.list);
         // The manager is where a dead entry gets noticed, so this is where the
         // check runs: one `stat` per item, off the launcher's hot path.
         self.refresh_health();
@@ -128,17 +125,14 @@ impl MxRunApp {
         // screenshot script can reach it without clicking. Lives here, not at a
         // call site, because the manager has three ways in (tray, hotkey, test).
         if std::env::var("MXRUN_SELFTEST_VIEW").is_ok_and(|v| v == "deleted") {
-            self.view_deleted = true;
-            self.deleted_rows = self.store.deleted_sources();
+            self.manager.show_deleted = true;
+            self.manager.deleted_rows = self.store.deleted_sources();
         }
     }
 
     pub(crate) fn leave_manage(&mut self) {
         log_line("manage: close");
-        self.manage = false;
-        self.input.clear();
-        self.pending_delete = None;
-        self.selected = 0;
+        self.manager.set_active(false, &mut self.list);
         self.refresh_search();
         self.reset_status();
         self.want_focus = true;
@@ -151,6 +145,9 @@ impl MxRunApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             self.leave_manage();
             return true;
+        }
+        if !self.manager.can_edit_rows() {
+            return false;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Delete)) {
             self.request_delete(ctx);
@@ -171,12 +168,12 @@ impl MxRunApp {
             return false;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
-            if !self.results.is_empty() {
-                self.selected = (self.selected + 1).min(self.results.len() - 1);
+            if !self.list.results.is_empty() {
+                self.list.selected = (self.list.selected + 1).min(self.list.results.len() - 1);
             }
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
-            self.selected = self.selected.saturating_sub(1);
+            self.list.selected = self.list.selected.saturating_sub(1);
         }
         false
     }
@@ -186,7 +183,7 @@ impl MxRunApp {
     /// A separate list rather than a fourth filter tab, because deleted items are
     /// **not** in the item list any more — they cannot be rows of the same model.
     fn render_deleted_panel(&mut self, ui: &mut egui::Ui) {
-        if self.deleted_rows.is_empty() {
+        if self.manager.deleted_rows.is_empty() {
             ui.add_space(8.0);
             ui.label(
                 RichText::new("还没有删除过任何条目。")
@@ -203,7 +200,7 @@ impl MxRunApp {
         }
         ui.add_space(4.0);
         ui.label(
-            RichText::new(format!("{} 条已删除 · 点「恢复」撤销", self.deleted_rows.len()))
+            RichText::new(format!("{} 条已删除 · 点「恢复」撤销", self.manager.deleted_rows.len()))
                 .size(12.0)
                 .color(pal().text_dim),
         );
@@ -213,7 +210,7 @@ impl MxRunApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for row in &self.deleted_rows {
+                for row in &self.manager.deleted_rows {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(truncate_chars(&row.title, 40))
@@ -255,7 +252,7 @@ impl MxRunApp {
                 }
                 Err(e) => self.status = format!("恢复失败：{e}"),
             }
-            self.deleted_rows = self.store.deleted_sources();
+            self.manager.deleted_rows = self.store.deleted_sources();
             self.rebuild_index(ui.ctx());
             self.refresh_search();
         }
@@ -276,7 +273,7 @@ impl MxRunApp {
     /// duplicate detection) and the checkbox column it never had.
     pub(crate) fn render_manager(&mut self, ui: &mut egui::Ui) {
         // --- filter box (the same search box, with a different hint) ---
-        let edit = egui::TextEdit::singleline(&mut self.input)
+        let edit = egui::TextEdit::singleline(&mut self.list.input)
             .font(FontId::proportional(17.0))
             .hint_text(format!("筛选 {} 条条目…", self.items.len()))
             .desired_width(f32::INFINITY)
@@ -287,40 +284,40 @@ impl MxRunApp {
             self.want_focus = false;
         }
         if resp.changed() {
-            self.selected = 0;
-            self.pending_delete = None;
+            self.list.selected = 0;
+            self.list.pending_delete = None;
             self.refresh_search();
         }
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("共 {} 条", self.results.len()))
+                RichText::new(format!("共 {} 条", self.list.results.len()))
                     .size(12.0)
                     .color(pal().text_dim),
             );
             ui.add_space(10.0);
             // Which half of the list to look at. Auto-discovered entries are
             // the ones worth reviewing in bulk, so they get their own switch.
-            let mut picked = self.manage_source;
+            let mut picked = self.manager.source;
             for (label, value) in [
                 ("全部", None),
                 ("手工 / 导入", Some(SourceFilter::Curated)),
                 ("自动发现", Some(SourceFilter::Discovered)),
             ] {
                 if ui
-                    .selectable_label(self.manage_source == value, RichText::new(label).size(12.0))
+                    .selectable_label(self.manager.source == value, RichText::new(label).size(12.0))
                     .clicked()
                 {
                     picked = value;
                 }
             }
-            if picked != self.manage_source {
-                self.manage_source = picked;
-                self.selected = 0;
+            if picked != self.manager.source {
+                self.manager.source = picked;
+                self.list.selected = 0;
                 self.refresh_search();
             }
-            if let Some(id) = self.pending_delete.clone() {
+            if let Some(id) = self.list.pending_delete.clone() {
                 if let Some(it) = self.items.iter().find(|i| i.item.id == id) {
                     ui.label(
                         RichText::new(format!("再按一次 Delete 删除「{}」", it.item.title))
@@ -334,16 +331,17 @@ impl MxRunApp {
             // (undo lives there).
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.view_deleted, RichText::new("最近删除").size(12.0))
+                    .selectable_label(self.manager.show_deleted, RichText::new("最近删除").size(12.0))
                     .clicked()
                 {
-                    self.view_deleted = !self.view_deleted;
-                    if self.view_deleted {
-                        self.deleted_rows = self.store.deleted_sources();
-                        log_line(&format!("manage: deleted view ({} rows)", self.deleted_rows.len()));
+                    self.list.pending_delete = None;
+                    self.manager.show_deleted = !self.manager.show_deleted;
+                    if self.manager.show_deleted {
+                        self.manager.deleted_rows = self.store.deleted_sources();
+                        log_line(&format!("manage: deleted view ({} rows)", self.manager.deleted_rows.len()));
                     }
                 }
-                if self.broken_count > 0 {
+                if self.manager.can_edit_rows() && self.broken_count > 0 {
                     if ui
                         .selectable_label(
                             false,
@@ -360,7 +358,7 @@ impl MxRunApp {
         });
         ui.separator();
 
-        if self.view_deleted {
+        if self.manager.show_deleted {
             self.render_deleted_panel(ui);
             return;
         }
@@ -369,12 +367,12 @@ impl MxRunApp {
         let mut clicked: Option<usize> = None;
         let mut double: Option<usize> = None;
         let mut menu_action: Option<(MenuAction, Option<String>)> = None;
-        let armed = self.pending_delete.clone();
-        let selected = self.selected;
+        let armed = self.list.pending_delete.clone();
+        let selected = self.list.selected;
         // The keyboard arrows move this; hover no longer does.
         let new_selected = selected;
         let mut drag_now = false;
-        let hover_row = self.hover_row;
+        let hover_row = self.list.hover_row;
         let mut hovered_next = None;
 
         // Same as the launcher: the status line reserves its space before the
@@ -384,13 +382,13 @@ impl MxRunApp {
 
         // A filter can empty the manager; say so before the scroll area takes
         // the rest of the card (a label after it would be pushed off).
-        if self.results.is_empty() {
+        if self.list.results.is_empty() {
             // `@` mode says *why* it is empty: "no es.exe" and "nothing matched"
             // must not look the same (the whole point of `file_error`).
-            let (text, color) = if self.file_mode {
-                match &self.file_error {
+            let (text, color) = if self.files.active {
+                match &self.files.error {
                     Some(err) => (err.clone(), pal().danger),
-                    None if Prefix::Files.strip(&self.input).is_empty() => (
+                    None if Prefix::Files.strip(&self.list.input).is_empty() => (
                         format!("文件搜索 · 输入关键字开始搜索（{} 索引）", self.file_index_name()),
                         pal().text_dim,
                     ),
@@ -403,7 +401,7 @@ impl MxRunApp {
                 ("没有匹配的条目".to_string(), pal().text_dim)
             };
             ui.label(RichText::new(text).size(13.0).color(color));
-            if self.file_mode && self.file_error.is_some() {
+            if self.files.active && self.files.error.is_some() {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("设置 → 文件搜索 里有指引：es.exe 用不了时可以改用 anything 的 ae.exe")
@@ -424,12 +422,12 @@ impl MxRunApp {
                 ..Default::default()
             })
             .show(ui, |ui| {
-                for row in 0..self.results.len() {
-                    let sc = &self.results[row];
+                for row in 0..self.list.results.len() {
+                    let sc = &self.list.results[row];
                     // `get` + `continue`, for the same reason as the launcher's
                     // loop: a stale index skips a row instead of panicking.
-                    let Some(indexed) = (if self.file_mode {
-                        self.file_rows.get(sc.idx)
+                    let Some(indexed) = (if self.files.active {
+                        self.files.rows.get(sc.idx)
                     } else {
                         self.items.get(sc.idx)
                     }) else {
@@ -541,14 +539,14 @@ impl MxRunApp {
             });
 
         if new_selected != selected {
-            self.selected = new_selected;
+            self.list.selected = new_selected;
         }
         if let Some(row) = clicked {
-            self.selected = row;
+            self.list.selected = row;
         }
         if let Some(row) = double {
             // AltRun: double-click edits (there is no "run" in the manager).
-            self.selected = row;
+            self.list.selected = row;
             self.open_edit();
         }
         if let Some((action, path)) = menu_action {
@@ -568,7 +566,7 @@ impl MxRunApp {
             }
         }
         self.check_status_overlap(status_rect, manager_area.inner_rect);
-        self.hover_row = hovered_next;
+        self.list.hover_row = hovered_next;
         if drag_now && let Some(hwnd) = main_hwnd() {
             drag_window(hwnd);
             self.save_position();

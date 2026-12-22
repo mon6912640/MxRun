@@ -30,7 +30,7 @@ impl eframe::App for MxRunApp {
 
         // `@` mode: fire the debounced query and collect what came back. Only
         // while the mode is on — the launcher must not do this work otherwise.
-        if self.file_mode {
+        if self.files.active {
             self.poll_file_search(&ctx);
         }
 
@@ -110,7 +110,7 @@ impl eframe::App for MxRunApp {
 
         // Tray menu asked for the settings view.
         if self.requests.settings.swap(false, Ordering::Relaxed) {
-            self.view_settings = true;
+            self.settings.visible = true;
         }
         // Tray menu asked for a blank add card.
         if self.requests.new_item.swap(false, Ordering::Relaxed) {
@@ -181,8 +181,8 @@ impl eframe::App for MxRunApp {
             // Just got hidden — by the hotkey, Esc, or focus loss. AltRun clears
             // the box on hide too (actHideExecute), so the next summon starts
             // from a clean slate instead of a stale query.
-            self.input.clear();
-            self.selected = 0;
+            self.list.input.clear();
+            self.list.selected = 0;
             // An open prompt dies with the window as well: coming back to a
             // half-typed parameter for a command the user has moved on from
             // would be worse than starting over.
@@ -241,7 +241,7 @@ impl eframe::App for MxRunApp {
         }
         if visible
             && !keep_open
-            && !self.view_settings
+            && !self.settings.visible
             && FOCUS_EVER_HELD.load(Ordering::Relaxed)
             && self
                 .shown_at
@@ -257,18 +257,18 @@ impl eframe::App for MxRunApp {
         }
         if !visible {
             self.repair = None;
-            self.pending_delete = None;
+            self.list.pending_delete = None;
         }
-        if !self.manage && self.pending_delete.is_some()
+        if !self.manager.active && self.list.pending_delete.is_some()
             && (ctx.input(|i| i.events.iter().any(|e| matches!(e,
                 egui::Event::Key { key, pressed: true, .. } if *key != Key::Delete)))
-                || self.selected_launcher_item().map(|i| &i.id) != self.pending_delete.as_ref())
+                || self.selected_launcher_item().map(|i| &i.id) != self.list.pending_delete.as_ref())
         {
-            self.pending_delete = None;
+            self.list.pending_delete = None;
             self.reset_status();
         }
-        if !self.view_settings && !self.ask_integration && self.toast.is_none()
-            && self.add.is_none() && self.prompt.is_none() && !self.file_mode && !self.calc_mode
+        if !self.settings.visible && !self.ask_integration && self.toast.is_none()
+            && self.add.is_none() && self.prompt.is_none() && !self.files.active && !self.calc_mode
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5)) {
             self.request_refresh(&ctx);
         }
@@ -280,13 +280,13 @@ impl eframe::App for MxRunApp {
         // Global key handling (order matters: settings capture eats keys first,
         // then the add card, then the parameter prompt — each owns the keyboard
         // while it is open).
-        if self.view_settings {
-            if !self.capturing_hotkey
+        if self.settings.visible {
+            if !self.settings.capturing_hotkey
                 && (ctx.input(|i| i.key_pressed(Key::Escape))
                     || ctx.input(|i| i.key_pressed(Key::F2)))
             {
-                self.view_settings = false;
-                self.pending_hotkey = None;
+                self.settings.visible = false;
+                self.settings.pending_hotkey = None;
                 self.reset_status();
             }
         } else if self.ask_integration {
@@ -310,7 +310,7 @@ impl eframe::App for MxRunApp {
                 self.dismiss_toast(&ctx);
                 return;
             }
-        } else if self.manage {
+        } else if self.manager.active {
             if self.handle_manage_keys(&ctx) {
                 return;
             }
@@ -322,12 +322,12 @@ impl eframe::App for MxRunApp {
             // Esc, two stages (AltRun §1.1): clear the box first, dismiss only
             // when there is nothing left to clear.
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                if self.input.is_empty() {
+                if self.list.input.is_empty() {
                     hide_window(&ctx);
                     return;
                 }
-                self.input.clear();
-                self.selected = 0;
+                self.list.input.clear();
+                self.list.selected = 0;
                 self.refresh_search();
                 // egui surrenders a text box's focus on Escape, so without this
                 // the next keystroke went nowhere (reported 2026-09-19).
@@ -365,15 +365,15 @@ impl eframe::App for MxRunApp {
             }
             // Check the modified Enter before plain Enter. While the new
             // query is pending there is no selected row to act on.
-            if self.file_mode {
+            if self.files.active {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Enter)) {
-                    if let Some(row) = self.results.get(self.selected) {
+                    if let Some(row) = self.list.results.get(self.list.selected) {
                         self.reveal_file_index(row.idx);
                     }
                     return;
                 }
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::S)) {
-                    if let Some(row) = self.results.get(self.selected) {
+                    if let Some(row) = self.list.results.get(self.list.selected) {
                         self.pin_file_index(row.idx);
                     }
                     return;
@@ -387,8 +387,8 @@ impl eframe::App for MxRunApp {
                 // Nothing matched: offer to add it, the way AltRun did
                 // ("无此项 "%s", 添加它?"). This is the launcher's own way in,
                 // next to the right-click one.
-                if !self.file_mode && self.results.is_empty() && !self.input.trim().is_empty() {
-                    let seed = self.input.trim().to_string();
+                if !self.files.active && self.list.results.is_empty() && !self.list.input.trim().is_empty() {
+                    let seed = self.list.input.trim().to_string();
                     log_line(&format!("add: open for unmatched query {seed:?}"));
                     self.add = Some(AddForm::blank(&seed));
                     self.want_focus = true;
@@ -397,30 +397,30 @@ impl eframe::App for MxRunApp {
                 self.execute_selected(&ctx);
                 return;
             }
-            if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !self.results.is_empty() {
-                self.selected = (self.selected + 1) % self.results.len().max(1);
-                self.scroll_selected = true;
+            if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !self.list.results.is_empty() {
+                self.list.selected = (self.list.selected + 1) % self.list.results.len().max(1);
+                self.list.scroll_selected = true;
             }
-            if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !self.results.is_empty() {
-                self.selected =
-                    (self.selected + self.results.len() - 1) % self.results.len().max(1);
-                self.scroll_selected = true;
+            if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !self.list.results.is_empty() {
+                self.list.selected =
+                    (self.list.selected + self.list.results.len() - 1) % self.list.results.len().max(1);
+                self.list.scroll_selected = true;
             }
             // Tab / Shift+Tab walk the list like ↓ / ↑ (AltRun's binding).
             // Only here in the launcher: inside the cards Tab is how you move
             // between the fields, so it must not be eaten.
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab))
-                && !self.results.is_empty()
+                && !self.list.results.is_empty()
             {
-                self.selected = (self.selected + 1) % self.results.len().max(1);
-                self.scroll_selected = true;
+                self.list.selected = (self.list.selected + 1) % self.list.results.len().max(1);
+                self.list.scroll_selected = true;
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Tab))
-                && !self.results.is_empty()
+                && !self.list.results.is_empty()
             {
-                self.selected =
-                    (self.selected + self.results.len() - 1) % self.results.len().max(1);
-                self.scroll_selected = true;
+                self.list.selected =
+                    (self.list.selected + self.list.results.len() - 1) % self.list.results.len().max(1);
+                self.list.scroll_selected = true;
             }
             // Ctrl/Alt+digit runs the Nth row; `;` and `'` are AltRun's own
             // shortcuts for the second and third (they sit right next to the
@@ -432,7 +432,7 @@ impl eframe::App for MxRunApp {
             // A bare digit does the same **while the box is empty** — summon,
             // see your list, press 3. Typing anything turns digits back into
             // text (`bare_digit_row`).
-            if let Some(row) = consume_bare_digit(&ctx, self.input.trim().is_empty()) {
+            if let Some(row) = consume_bare_digit(&ctx, self.list.input.trim().is_empty()) {
                 self.run_index(row, &ctx);
                 return;
             }
@@ -449,7 +449,7 @@ impl eframe::App for MxRunApp {
             // In `@` mode Ctrl+C means "copy this file's full path" — the same
             // gesture, the thing that is on screen.
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::C)) {
-                if self.file_mode {
+                if self.files.active {
                     self.copy_file_path();
                 } else {
                     self.copy_command();
@@ -477,8 +477,8 @@ impl eframe::App for MxRunApp {
                 });
                 if !typed.is_empty() && !typed.chars().all(char::is_control) {
                     log_line(&format!("focus: recovered typed text {typed:?}"));
-                    self.input.push_str(&typed);
-                    self.selected = 0;
+                    self.list.input.push_str(&typed);
+                    self.list.selected = 0;
                     self.refresh_search();
                     self.after_query_change(&ctx);
                 }
@@ -547,7 +547,7 @@ impl eframe::App for MxRunApp {
                     self.save_position();
                 }
 
-                if self.view_settings {
+                if self.settings.visible {
                     self.render_settings(ui);
                 } else {
                     self.render_search(ui, &ctx);
@@ -562,7 +562,7 @@ impl eframe::App for MxRunApp {
         // else wakes the loop — the next keystroke (which is why adding `-`
         // "made it work"; user report 2026-10-31) or the 250 ms visible-window
         // timer. One line: keep the loop awake while a file query is in flight.
-        if self.file_mode && (self.file_pending.is_some() || self.file_job.is_some()) {
+        if self.files.active && (self.files.pending.is_some() || self.files.job.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
     }

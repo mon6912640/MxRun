@@ -2,7 +2,7 @@ use super::*;
 
 impl MxRunApp {
     pub(crate) fn execute_selected(&mut self, ctx: &egui::Context) {
-        let Some(sc) = self.results.get(self.selected) else {
+        let Some(sc) = self.list.results.get(self.list.selected) else {
             return;
         };
         self.execute_index(sc.idx, ctx);
@@ -17,7 +17,7 @@ impl MxRunApp {
         // `@` mode: the row is a file, so "execute" means open it with the shell
         // and remember it (the memory lives under `frec:file:`, never in the item
         // list).
-        if self.file_mode {
+        if self.files.active {
             self.open_file_index(idx, ctx);
             return;
         }
@@ -29,7 +29,7 @@ impl MxRunApp {
         // a real list without starting the programs in it.
         if std::env::var_os("MXRUN_SELFTEST_DRYRUN").is_some() {
             log_line(&format!("dryrun: would execute {:?}", indexed.item.title));
-            self.input.clear();
+            self.list.input.clear();
             return;
         }
         let item = indexed.item.clone();
@@ -58,7 +58,7 @@ impl MxRunApp {
                 self.refresh_frecency(&item.id);
                 log_line(&format!("execute: {} (retry={retry})", item.title));
                 self.status = format!("已启动：{}", item.title);
-                self.input.clear();
+                self.list.input.clear();
                 self.refresh_search();
                 hide_window(ctx);
             }
@@ -102,19 +102,19 @@ impl MxRunApp {
     /// second one deletes, and any other key disarms. Same shape as the "keyword
     /// already in use" warning on the add card.
     pub(crate) fn request_delete(&mut self, ctx: &egui::Context) {
-        let Some(sc) = self.results.get(self.selected) else {
+        let Some(sc) = self.list.results.get(self.list.selected) else {
             return;
         };
         let item = self.row(sc.idx).item.clone();
 
-        if self.pending_delete.as_deref() != Some(item.id.as_str()) {
-            self.pending_delete = Some(item.id.clone());
+        if self.list.pending_delete.as_deref() != Some(item.id.as_str()) {
+            self.list.pending_delete = Some(item.id.clone());
             self.status = format!("再按一次 Delete 删除「{}」（其它按键取消）", item.title);
             log_line(&format!("delete: confirm? {:?}", item.title));
             return;
         }
 
-        self.pending_delete = None;
+        self.list.pending_delete = None;
         match self.store.delete_item(&item) {
             Ok(()) => {
                 log_line(&format!(
@@ -152,19 +152,19 @@ impl MxRunApp {
     /// `Ctrl/Alt+N`, `;`, `'`: run the Nth row directly (AltRun's fastest way
     /// in once you know your list).
     pub(super) fn run_index(&mut self, row: usize, ctx: &egui::Context) {
-        if row >= self.results.len() {
+        if row >= self.list.results.len() {
             // Out of range is silent: the number of rows changes as you type,
             // and a scolding status line would be noise.
             return;
         }
-        self.selected = row;
-        self.scroll_selected = true;
+        self.list.selected = row;
+        self.list.scroll_selected = true;
         self.execute_selected(ctx);
     }
 
     /// `Ctrl+C`: put the selected item's command line on the clipboard.
     pub(crate) fn copy_command(&mut self) {
-        let Some(sc) = self.results.get(self.selected) else {
+        let Some(sc) = self.list.results.get(self.list.selected) else {
             return;
         };
         let item = self.row(sc.idx).item.clone();
@@ -238,24 +238,24 @@ impl MxRunApp {
     /// `Ctrl+L`: show only what has been used recently (AltRun's 最近列表),
     /// most recent first. Pressing it again goes back to the normal list.
     pub(super) fn toggle_recent(&mut self) {
-        self.recent_only = !self.recent_only;
-        self.selected = 0;
+        self.list.recent_only = !self.list.recent_only;
+        self.list.selected = 0;
         self.refresh_search();
-        if self.recent_only {
+        if self.list.recent_only {
             self.status = "最近列表：只看最近 7 天用过的（再按 Ctrl+L 返回）".to_string();
         } else {
             self.reset_status();
         }
         log_line(&format!(
             "list: recent_only={} rows={}",
-            self.recent_only,
-            self.results.len()
+            self.list.recent_only,
+            self.list.results.len()
         ));
     }
 
     /// `Ctrl+D`: open the folder the selected item lives in, with the file
     /// selected — AltRun's "打开所在目录".
-    pub(crate) fn reveal_selected(&mut self) {        let Some(sc) = self.results.get(self.selected) else {
+    pub(crate) fn reveal_selected(&mut self) {        let Some(sc) = self.list.results.get(self.list.selected) else {
             return;
         };
         let item = self.row(sc.idx).item.clone();

@@ -14,8 +14,8 @@ impl MxRunApp {
     /// process down from inside the render loop (2026-09-19), and a launcher must
     /// not die because one frame was inconsistent.
     pub(crate) fn row(&self, idx: usize) -> &Indexed {
-        if self.file_mode
-            && let Some(row) = self.file_rows.get(idx)
+        if self.files.active
+            && let Some(row) = self.files.rows.get(idx)
         {
             return row;
         }
@@ -27,7 +27,7 @@ impl MxRunApp {
             None => self
                 .items
                 .first()
-                .or_else(|| self.file_rows.first())
+                .or_else(|| self.files.rows.first())
                 .expect("at least one of the two row sources is populated"),
         }
     }
@@ -50,20 +50,20 @@ impl MxRunApp {
 
     /// What a keystroke in the search box means beyond "search".
     ///
-    /// Called after `refresh_search`, so `self.results` is the list as the user
+    /// Called after `refresh_search`, so `self.list.results` is the list as the user
     /// sees it right now. Order matters: the explicit `#3` wins over the
     /// implicit trailing-digit rule, so `b#3` can never be read as "row 3 of
     /// whatever `b#` matches".
     pub(crate) fn after_query_change(&mut self, ctx: &egui::Context) {
         // File rows are not launcher items. A digit in a filename must never
         // dispatch the same index from the launcher's previous list.
-        if self.file_mode || self.calc_mode {
-            self.prev_list = ListSnapshot::default();
+        if self.files.active || self.calc_mode {
+            self.list.prev_list = ListSnapshot::default();
             return;
         }
         // 1) Explicit selector: `#3`, `b#3`.
-        if self.input.contains('#') {
-            let row = split_selector(self.input.trim()).1;
+        if self.list.input.contains('#') {
+            let row = split_selector(self.list.input.trim()).1;
             if let Some(row) = row {
                 self.run_selector(row, ctx);
                 return;
@@ -71,7 +71,7 @@ impl MxRunApp {
             // Mid-typing (`b#`): the list is already the right one, just say so.
             self.status = format!(
                 "输入序号执行对应项（1..{}，0 = 第 10 项）· 再按一次退格可返回搜索",
-                self.results.len()
+                self.list.results.len()
             );
             self.snapshot_list();
             return;
@@ -79,17 +79,17 @@ impl MxRunApp {
 
         // 2) AltRun's rule, adapted: a digit that did not help the search is a
         //    command.
-        let prev = self.prev_list.clone();
+        let prev = self.list.prev_list.clone();
         let same_as_prev = !prev.ids.is_empty()
-            && prev.ids.len() == self.results.len()
-            && prev.ids.iter().zip(&self.results).all(|(id, sc)| {
+            && prev.ids.len() == self.list.results.len()
+            && prev.ids.iter().zip(&self.list.results).all(|(id, sc)| {
                 self.items.get(sc.idx).is_some_and(|it| &it.item.id == id)
             });
         let verdict = digit_verdict(
-            &self.input,
+            &self.list.input,
             &prev.input,
             prev.ids.len(),
-            self.results.len(),
+            self.list.results.len(),
             same_as_prev,
         );
         match verdict {
@@ -101,31 +101,31 @@ impl MxRunApp {
                     .map(|i| i.item.title.clone());
                 log_line(&format!(
                     "digit: {:?} -> run row {} of {:?} ({} rows) [{:?}]",
-                    self.input,
+                    self.list.input,
                     row + 1,
                     prev.input,
                     prev.ids.len(),
                     title
                 ));
                 if let Some(id) = id {
-                    self.input = prev.input;
+                    self.list.input = prev.input;
                     self.refresh_search();
                     self.run_item_id(&id, ctx);
                 }
-                self.prev_list = ListSnapshot::default();
+                self.list.prev_list = ListSnapshot::default();
                 return;
             }
             DigitVerdict::NotADigit | DigitVerdict::NotAnAppend => {}
             other => {
                 // Only worth a line when a digit was actually involved.
-                if self.input.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+                if self.list.input.chars().last().is_some_and(|c| c.is_ascii_digit()) {
                     log_line(&format!(
                         "digit: {:?} -> keep input ({}; prev={:?} {} rows, now {} rows)",
-                        self.input,
+                        self.list.input,
                         other.reason(),
                         prev.input,
                         prev.ids.len(),
-                        self.results.len()
+                        self.list.results.len()
                     ));
                 }
             }
@@ -135,42 +135,42 @@ impl MxRunApp {
 
     /// Remember the list on screen, for the next keystroke's trailing digit.
     pub(super) fn snapshot_list(&mut self) {
-        let ids = self
+        let ids = self.list
             .results
             .iter()
             .filter_map(|sc| self.items.get(sc.idx).map(|it| it.item.id.clone()))
             .collect();
-        self.prev_list = ListSnapshot {
-            input: self.input.clone(),
+        self.list.prev_list = ListSnapshot {
+            input: self.list.input.clone(),
             ids,
         };
     }
 
     /// `#N`: run the Nth row of what the list shows for the query before `#`.
     ///
-    /// The current `self.results` are already that list — `refresh_search` uses
+    /// The current `self.list.results` are already that list — `refresh_search` uses
     /// the text before `#` as the query.
     pub(super) fn run_selector(&mut self, row: usize, ctx: &egui::Context) {
-        if row >= self.results.len() {
-            self.status = format!("没有第 {} 项（当前 {} 项）", row + 1, self.results.len());
+        if row >= self.list.results.len() {
+            self.status = format!("没有第 {} 项（当前 {} 项）", row + 1, self.list.results.len());
             log_line(&format!(
                 "selector: {:?} -> no row {}",
-                self.input,
+                self.list.input,
                 row + 1
             ));
             return;
         }
-        let id = self.row(self.results[row].idx).item.id.clone();
+        let id = self.row(self.list.results[row].idx).item.id.clone();
         log_line(&format!(
             "selector: {:?} -> run row {} ({} rows shown)",
-            self.input,
+            self.list.input,
             row + 1,
-            self.results.len()
+            self.list.results.len()
         ));
-        self.input = split_selector(self.input.trim()).0.to_owned();
+        self.list.input = split_selector(self.list.input.trim()).0.to_owned();
         self.refresh_search();
         self.run_item_id(&id, ctx);
-        self.prev_list = ListSnapshot::default();
+        self.list.prev_list = ListSnapshot::default();
     }
 
     /// Run an item by id — used by the digit rules, which point at a row of a
@@ -197,7 +197,7 @@ impl MxRunApp {
 
     /// Ask the icon worker for the icons of whatever the list currently shows.
     pub(super) fn prefetch_visible_icons(&mut self) {
-        let targets: Vec<String> = self
+        let targets: Vec<String> = self.list
             .results
             .iter()
             .filter_map(|sc| self.row(sc.idx).item.icon_target().map(str::to_string))
@@ -208,22 +208,22 @@ impl MxRunApp {
     }
 
     pub(crate) fn refresh_search(&mut self) {
-        self.results.clear();
+        self.list.results.clear();
         self.calc_result = None;
-        if (self.file_mode || self.calc_mode) && Prefix::of(&self.input).is_none() {
+        if (self.files.active || self.calc_mode) && Prefix::of(&self.list.input).is_none() {
             self.reset_status();
         }
         // `=1+2`: the box is a calculator, so there is no list at all — and no
         // search, no digit rules, nothing that could hijack the expression.
-        self.calc_mode = is_calc_mode(&self.input);
+        self.calc_mode = !self.manager.active && is_calc_mode(&self.list.input);
         // `@report`: rows come from Everything, not from the item list.
-        self.file_mode = !self.calc_mode && !self.manage && is_file_mode(&self.input);
-        if self.file_mode {
+        self.files.active = !self.calc_mode && !self.manager.active && is_file_mode(&self.list.input);
+        if self.files.active {
             self.refresh_file_rows();
             return;
         }
         if self.calc_mode {
-            let expr = calc_expression(&self.input);
+            let expr = calc_expression(&self.list.input);
             self.calc_result = eval_calc(expr);
             self.status = if self.calc_result.is_some() {
                 "计算器：回车不做任何事，Esc 清空".to_string()
@@ -234,15 +234,15 @@ impl MxRunApp {
         }
         // `b#3`: everything from `#` on is a row selector, not search text, so
         // the list keeps showing what you are choosing from while you type it.
-        let query = split_selector(self.input.trim()).0;
-        let manage = self.manage;
+        let query = split_selector(self.list.input.trim()).0;
+        let manage = self.manager.active;
         // The manager's "where did this come from" switch is a *view* of the
         // manager, not a launcher-wide setting. Applying it to normal searches
         // made items vanish the moment you typed: 2026-10-31, after the user
         // picked 自动发现 and then 清理失效, `hlc` returned only auto-discovered
         // rows while the empty box still listed `hlclient` right there.
-        let filter = if manage { self.manage_source } else { None };
-        let recent_only = self.recent_only;
+        let filter = self.manager.filter();
+        let recent_only = self.list.recent_only;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -253,7 +253,7 @@ impl MxRunApp {
             // which is honest (and the status line says what the list is).
             for (idx, it) in self.items.iter().enumerate() {
                 if is_recent(it.last_used, now) {
-                    self.results.push(Scored {
+                    self.list.results.push(Scored {
                         idx,
                         score: it.last_used as f64,
                         // Not a search hit at all: this list is "what you used
@@ -271,7 +271,7 @@ impl MxRunApp {
                 if filter.is_some_and(|f| !f.matches(&it.item.source.provider)) {
                     continue;
                 }
-                self.results.push(Scored {
+                self.list.results.push(Scored {
                     idx,
                     score: it.launches as f64,
                     strong: true,
@@ -281,7 +281,7 @@ impl MxRunApp {
         } else if query.is_empty() {
             // Idle: show everything ranked by frecency.
             for (idx, it) in self.items.iter().enumerate() {
-                self.results.push(Scored {
+                self.list.results.push(Scored {
                     idx,
                     score: it.frec_bonus,
                     strong: true,
@@ -305,7 +305,7 @@ impl MxRunApp {
                     &mut buf,
                     &mut idx_buf,
                 ) {
-                    self.results.push(sc);
+                    self.list.results.push(sc);
                 }
             }
 
@@ -317,14 +317,14 @@ impl MxRunApp {
         }
         // The sorting below has to know what "most recent" means for Ctrl+L.
         // A field slice, not `self.row(..)`: a method call captures all of `self`
-        // and collides with the mutable borrow of `self.results`.
-        let rows: &[Indexed] = if self.file_mode {
-            &self.file_rows
+        // and collides with the mutable borrow of `self.list.results`.
+        let rows: &[Indexed] = if self.files.active {
+            &self.files.rows
         } else {
             &self.items
         };
         if recent_only {
-            self.results.sort_by(|a, b| {
+            self.list.results.sort_by(|a, b| {
                 rows[b.idx]
                     .last_used
                     .cmp(&rows[a.idx].last_used)
@@ -333,13 +333,13 @@ impl MxRunApp {
         } else if manage && query.is_empty() {
             // Same ordering as the score above, with the title as the tiebreak
             // so the list does not shuffle between frames.
-            self.results.sort_by(|a, b| {
+            self.list.results.sort_by(|a, b| {
                 let (la, lb) = (rows[a.idx].launches, rows[b.idx].launches);
                 lb.cmp(&la)
                     .then_with(|| rows[a.idx].item.title.cmp(&rows[b.idx].item.title))
             });
         } else {
-            self.results.sort_by(|a, b| {
+            self.list.results.sort_by(|a, b| {
                 b.score
                     .partial_cmp(&a.score)
                     .unwrap_or(std::cmp::Ordering::Equal)
@@ -353,13 +353,13 @@ impl MxRunApp {
             // and the padding below the real matches is the noise a user
             // notices. Longer queries keep the fuzzy reach.
             if query.chars().count() < MIN_FUZZY_CHARS {
-                self.results.retain(|sc| sc.strong);
+                self.list.results.retain(|sc| sc.strong);
             }
-            apply_score_gate(&mut self.results);
+            apply_score_gate(&mut self.list.results);
         }
         if !manage {
-            self.results.truncate(MAX_ROWS);
+            self.list.results.truncate(MAX_ROWS);
         }
-        self.selected = self.selected.min(self.results.len().saturating_sub(1));
+        self.list.selected = self.list.selected.min(self.list.results.len().saturating_sub(1));
     }
 }

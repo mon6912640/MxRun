@@ -20,7 +20,7 @@ impl MxRunApp {
 
     /// Open the card on the selected item (F2).
     pub(crate) fn open_edit(&mut self) {
-        let Some(sc) = self.results.get(self.selected) else {
+        let Some(sc) = self.list.results.get(self.list.selected) else {
             return;
         };
         let item = self.row(sc.idx).item.clone();

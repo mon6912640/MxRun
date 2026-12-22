@@ -141,30 +141,30 @@ impl MxRunApp {
     }
 
     pub(super) fn selected_launcher_item(&self) -> Option<&Item> {
-        if self.file_mode
+        if self.files.active
             || self.calc_mode
-            || self.manage
+            || self.manager.active
             || self.add.is_some()
             || self.prompt.is_some()
-            || self.view_settings
+            || self.settings.visible
             || self.ask_integration
             || self.toast.is_some()
         {
             return None;
         }
         self.items
-            .get(self.results.get(self.selected)?.idx)
+            .get(self.list.results.get(self.list.selected)?.idx)
             .map(|r| &r.item)
     }
 
     pub(super) fn select_id(&mut self, id: &str) {
-        if let Some(row) = self
+        if let Some(row) = self.list
             .results
             .iter()
             .position(|r| self.items.get(r.idx).is_some_and(|i| i.item.id == id))
         {
-            self.selected = row;
-            self.scroll_selected = true;
+            self.list.selected = row;
+            self.list.scroll_selected = true;
         }
     }
 
@@ -180,7 +180,7 @@ impl MxRunApp {
         let ctx = ctx.clone();
         self.select_id(&item.id);
         self.want_focus = true;
-        self.pending_delete = None;
+        self.list.pending_delete = None;
         self.refresh_note = None;
         self.repair = Some(Pending {
             original,
@@ -189,7 +189,7 @@ impl MxRunApp {
             why,
             since: Instant::now(),
             epoch: HIDE_EPOCH.load(Ordering::Relaxed),
-            query: self.input.clone(),
+            query: self.list.input.clone(),
         });
         ctx.request_repaint_after(Duration::from_millis(200));
         ctx.request_repaint();
@@ -213,7 +213,7 @@ impl MxRunApp {
             return;
         };
         if !pending.current(
-            &self.input,
+            &self.list.input,
             self.selected_launcher_item(),
             HIDE_EPOCH.load(Ordering::Relaxed),
         ) || !crate::window_visible()
@@ -237,7 +237,7 @@ impl MxRunApp {
         };
         ctx.request_repaint();
         let old = pending.original;
-        let idx = self.results[self.selected].idx;
+        let idx = self.list.results[self.list.selected].idx;
         if result.actions != old.actions && self.store.meta(&custom_key(&old.id)).is_some() {
             result = Item {
                 health: Health::Broken,

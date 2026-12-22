@@ -61,10 +61,10 @@ impl MxRunApp {
             ui.label(RichText::new("呼出快捷键").size(15.0));
             ui.add_space(12.0);
 
-            let display = if self.capturing_hotkey {
+            let display = if self.settings.capturing_hotkey {
                 "请按下新的快捷键…  (Esc 取消)".to_string()
             } else {
-                self.pending_hotkey
+                self.settings.pending_hotkey
                     .clone()
                     .unwrap_or_else(|| self.hotkey_str.clone())
             };
@@ -77,30 +77,30 @@ impl MxRunApp {
         ui.add_space(8.0);
 
         ui.horizontal(|ui| {
-            if !self.capturing_hotkey {
+            if !self.settings.capturing_hotkey {
                 if ui.button("重新设置（点击后按下新组合键）").clicked() {
-                    self.capturing_hotkey = true;
-                    self.pending_hotkey = None;
+                    self.settings.capturing_hotkey = true;
+                    self.settings.pending_hotkey = None;
                 }
-                if let Some(pending) = self.pending_hotkey.clone() {
+                if let Some(pending) = self.settings.pending_hotkey.clone() {
                     if ui.button("保存").clicked() {
                         self.apply_hotkey(&pending);
-                        self.pending_hotkey = None;
+                        self.settings.pending_hotkey = None;
                     }
                     if ui.button("取消").clicked() {
-                        self.pending_hotkey = None;
+                        self.settings.pending_hotkey = None;
                     }
                 }
             }
         });
 
         // capture input while listening
-        if self.capturing_hotkey {
+        if self.settings.capturing_hotkey {
             if ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
-                self.capturing_hotkey = false;
+                self.settings.capturing_hotkey = false;
             } else if let Some(captured) = capture_hotkey(ui.ctx()) {
-                self.capturing_hotkey = false;
-                self.pending_hotkey = Some(captured);
+                self.settings.capturing_hotkey = false;
+                self.settings.pending_hotkey = Some(captured);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
@@ -142,9 +142,9 @@ impl MxRunApp {
 
         ui.add_space(16.0);
         if ui.button("返回 (Esc)").clicked() {
-            self.view_settings = false;
-            self.capturing_hotkey = false;
-            self.pending_hotkey = None;
+            self.settings.visible = false;
+            self.settings.capturing_hotkey = false;
+            self.settings.pending_hotkey = None;
             self.reset_status();
         }
     }
@@ -222,7 +222,7 @@ impl MxRunApp {
 
         // The first look at this page tests both tools, so the guide below is
         // based on "does it search", not just "is the file there".
-        if self.tool_checks.is_empty() && self.tool_check_job.is_none() && self.search_tools.any() {
+        if self.settings.tool_checks.is_empty() && self.settings.tool_check_job.is_none() && self.search_tools.any() {
             self.start_tool_check(ui.ctx());
         }
         self.poll_tool_check(ui.ctx());
@@ -230,7 +230,7 @@ impl MxRunApp {
         // --- one row per tool: where it is, and whether it answers ---
         for engine in [Engine::Es, Engine::Ae] {
             let path = self.search_tools.path(engine).cloned();
-            let check = self
+            let check = self.settings
                 .tool_checks
                 .iter()
                 .find(|(e, _)| *e == engine)
@@ -248,7 +248,7 @@ impl MxRunApp {
             });
             let verdict = match (&path, &check) {
                 (None, _) => None,
-                (Some(_), None) if self.tool_check_job.is_some() => {
+                (Some(_), None) if self.settings.tool_check_job.is_some() => {
                     Some(("测试中…".to_string(), pal().text_faint))
                 }
                 (Some(_), None) => None,
@@ -264,7 +264,7 @@ impl MxRunApp {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let busy = self.tool_check_job.is_some();
+            let busy = self.settings.tool_check_job.is_some();
             if ui
                 .add_enabled(!busy, egui::Button::new("重新检测并测试"))
                 .clicked()
@@ -283,7 +283,7 @@ impl MxRunApp {
         let works = |engine: Engine| {
             self.search_tools.path(engine).is_some()
                 && !matches!(
-                    self.tool_checks.iter().find(|(e, _)| *e == engine),
+                    self.settings.tool_checks.iter().find(|(e, _)| *e == engine),
                     Some((_, Err(_)))
                 )
         };
@@ -392,12 +392,12 @@ impl MxRunApp {
             let _ = tx.send(out);
             ctx.request_repaint();
         });
-        self.tool_checks.clear();
-        self.tool_check_job = Some(rx);
+        self.settings.tool_checks.clear();
+        self.settings.tool_check_job = Some(rx);
     }
 
     fn poll_tool_check(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.tool_check_job else {
+        let Some(rx) = &self.settings.tool_check_job else {
             return;
         };
         match rx.try_recv() {
@@ -405,15 +405,15 @@ impl MxRunApp {
                 for (engine, verdict) in &checks {
                     log_line(&format!("files: check {} -> {:?}", engine.exe_name(), verdict));
                 }
-                self.tool_checks = checks;
-                self.tool_check_job = None;
+                self.settings.tool_checks = checks;
+                self.settings.tool_check_job = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 // egui idles without input; keep frames coming until the answer lands.
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.tool_check_job = None;
+                self.settings.tool_check_job = None;
             }
         }
     }
@@ -468,7 +468,7 @@ impl MxRunApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("③ 回来点").size(12.0).color(pal().text_dim));
-                    let busy = self.tool_check_job.is_some();
+                    let busy = self.settings.tool_check_job.is_some();
                     if ui
                         .add_enabled(!busy, egui::Button::new("重新检测并测试"))
                         .clicked()
@@ -543,8 +543,8 @@ impl MxRunApp {
                 egui::Label::new(RichText::new(engine.exe_name()).size(12.0).color(pal().text_dim)),
             );
             let edit = match engine {
-                filesearch::Engine::Es => &mut self.es_path_edit,
-                filesearch::Engine::Ae => &mut self.ae_path_edit,
+                filesearch::Engine::Es => &mut self.settings.es_path_edit,
+                filesearch::Engine::Ae => &mut self.settings.ae_path_edit,
             };
             let resp = ui.add(
                 egui::TextEdit::singleline(edit)
@@ -561,8 +561,8 @@ impl MxRunApp {
             if let Some(value) = apply {
                 self.store.set_config(key, &value);
                 match engine {
-                    filesearch::Engine::Es => self.es_path_edit = value.clone(),
-                    filesearch::Engine::Ae => self.ae_path_edit = value.clone(),
+                    filesearch::Engine::Es => self.settings.es_path_edit = value.clone(),
+                    filesearch::Engine::Ae => self.settings.ae_path_edit = value.clone(),
                 }
                 let found = filesearch::discover_engine(engine, Some(&value));
                 let name = engine.exe_name();

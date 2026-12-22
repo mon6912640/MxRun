@@ -30,18 +30,18 @@ impl MxRunApp {
         // `|` (`al2|lab1|q55`); the box is reset between them.
         if let Ok(spec) = std::env::var("MXRUN_SELFTEST_TYPE") {
             for spec in spec.split('|') {
-                self.input.clear();
-                self.prev_list = ListSnapshot::default();
+                self.list.input.clear();
+                self.list.prev_list = ListSnapshot::default();
                 self.refresh_search();
                 log_line(&format!("type: --- spec {spec:?} ---"));
                 for ch in spec.chars() {
-                    self.input.push(ch);
+                    self.list.input.push(ch);
                     self.refresh_search();
                     self.after_query_change(&cc.egui_ctx);
                     log_line(&format!(
                         "type: {:?} -> {} rows | {} | calc={:?}",
-                        self.input,
-                        self.results.len(),
+                        self.list.input,
+                        self.list.results.len(),
                         self.status,
                         self.calc_result
                     ));
@@ -55,14 +55,14 @@ impl MxRunApp {
         if let Ok(spec) = std::env::var("MXRUN_SELFTEST_ROW")
             && let Ok(row) = spec.trim().parse::<usize>()
         {
-            let title = self
+            let title = self.list
                 .results
                 .get(row.saturating_sub(1))
                 .map(|sc| self.items[sc.idx].item.title.clone());
             log_line(&format!(
                 "selftest: row {row} -> {:?} ({} rows)",
                 title,
-                self.results.len()
+                self.list.results.len()
             ));
             self.run_index(row.saturating_sub(1), &cc.egui_ctx);
             log_line(&format!("selftest: after row {row}: {}", self.status));
@@ -104,18 +104,18 @@ impl MxRunApp {
             // `MXRUN_SELFTEST_SOURCE=discovered|curated` narrows the manager
             // first, so a scripted delete can target an auto-discovered row.
             match std::env::var("MXRUN_SELFTEST_SOURCE").as_deref() {
-                Ok("discovered") => self.manage_source = Some(SourceFilter::Discovered),
-                Ok("curated") => self.manage_source = Some(SourceFilter::Curated),
+                Ok("discovered") => self.manager.source = Some(SourceFilter::Discovered),
+                Ok("curated") => self.manager.source = Some(SourceFilter::Curated),
                 _ => {}
             }
             self.enter_manage(&cc.egui_ctx);
             log_line(&format!(
                 "selftest: manage rows={} items={}",
-                self.results.len(),
+                self.list.results.len(),
                 self.items.len()
             ));
-            if std::env::var("MXRUN_SELFTEST_DELETE").is_ok() && !self.results.is_empty() {
-                let victim = self.results[self.selected].idx;
+            if std::env::var("MXRUN_SELFTEST_DELETE").is_ok() && !self.list.results.is_empty() {
+                let victim = self.list.results[self.list.selected].idx;
                 let (id, title) = (
                     self.items[victim].item.id.clone(),
                     self.items[victim].item.title.clone(),
@@ -167,30 +167,30 @@ impl MxRunApp {
         // pitfall 3), so this is how the search → list → execute path gets
         // verified without a human at the keyboard.
         if let Ok(query) = std::env::var("MXRUN_SELFTEST") {
-            self.input = query.clone();
+            self.list.input = query.clone();
             self.refresh_search();
             // `@` mode answers asynchronously (a debounce plus a process), so a
             // test that read the list on this frame would always see zero rows
             // and "no matches" — which looks exactly like a broken feature. Wait
             // for the real answer instead, the same way the UI does.
-            if self.file_mode {
+            if self.files.active {
                 let ctx = cc.egui_ctx.clone();
                 let deadline = std::time::Instant::now() + Duration::from_secs(4);
                 while std::time::Instant::now() < deadline {
                     self.poll_file_search(&ctx);
-                    if !self.file_rows.is_empty() || self.file_error.is_some() {
+                    if !self.files.rows.is_empty() || self.files.error.is_some() {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                if let Some(err) = &self.file_error {
+                if let Some(err) = &self.files.error {
                     log_line(&format!("selftest: file search error: {err}"));
                 }
             }
-            log_line(&format!("selftest: query={query:?} rows={}", self.results.len()));
-            for (row, sc) in self.results.iter().enumerate() {
-                let it = if self.file_mode {
-                    &self.file_rows[sc.idx]
+            log_line(&format!("selftest: query={query:?} rows={}", self.list.results.len()));
+            for (row, sc) in self.list.results.iter().enumerate() {
+                let it = if self.files.active {
+                    &self.files.rows[sc.idx]
                 } else {
                     &self.items[sc.idx]
                 };
@@ -203,7 +203,7 @@ impl MxRunApp {
                     it.item.title, it.launches, sc.score
                 ));
             }
-            if self.results.is_empty() {
+            if self.list.results.is_empty() {
                 log_line("selftest: no matches");
             }
             if std::env::var("MXRUN_SELFTEST_EXEC").is_ok() {
@@ -236,7 +236,7 @@ impl MxRunApp {
                 // profile. Verifies the part the add path does not cover: the
                 // id survives (and with it the launch count).
                 if std::env::var("MXRUN_SELFTEST_EDIT").is_ok() {
-                    if let Some(sc) = self.results.first() {
+                    if let Some(sc) = self.list.results.first() {
                         let before = self.items[sc.idx].item.clone();
                         log_line(&format!(
                             "selftest: editing {:?} (id={}, launches={})",
