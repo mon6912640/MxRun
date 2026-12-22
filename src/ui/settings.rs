@@ -1,4 +1,14 @@
-use crate::*;
+use crate::file_mode::{exclusions_for_edit, join_exclusions, split_exclusions};
+use crate::icons::ICON_LOGO_64;
+use crate::ui::rows::truncate_chars;
+use crate::ui::theme::{
+    SYSTEM_LIGHT, THEME_KEY, ThemeChoice, apply_card_style, apply_theme_choice, pal,
+};
+use crate::{
+    ANYTHING_DOWNLOAD_URL, DISCOVERY_KEY, DOWNLOAD_URL, Duration, EVERYTHING_DOWNLOAD_URL, FontId,
+    Key, MxRunApp, Ordering, RichText, capture_hotkey, current_exe_path, egui, exe_build_stamp,
+    filesearch, integrate, log_line,
+};
 
 impl MxRunApp {
     // ---------- settings view ----------
@@ -64,15 +74,12 @@ impl MxRunApp {
             let display = if self.settings.capturing_hotkey {
                 "请按下新的快捷键…  (Esc 取消)".to_string()
             } else {
-                self.settings.pending_hotkey
+                self.settings
+                    .pending_hotkey
                     .clone()
                     .unwrap_or_else(|| self.hotkey_str.clone())
             };
-            ui.label(
-                RichText::new(display)
-                    .size(15.0)
-                    .color(pal().accent),
-            );
+            ui.label(RichText::new(display).size(15.0).color(pal().accent));
         });
         ui.add_space(8.0);
 
@@ -109,10 +116,12 @@ impl MxRunApp {
         ui.separator();
         ui.add_space(8.0);
         ui.label(
-            RichText::new("支持修饰键组合：Alt / Ctrl / Shift + F1-F12、字母、数字、Space、Tab\n\
-                           保存后立即生效，无需重启；如组合键被其他程序占用会提示注册失败。")
-                .size(12.0)
-                .color(pal().text_dim),
+            RichText::new(
+                "支持修饰键组合：Alt / Ctrl / Shift + F1-F12、字母、数字、Space、Tab\n\
+                           保存后立即生效，无需重启；如组合键被其他程序占用会提示注册失败。",
+            )
+            .size(12.0)
+            .color(pal().text_dim),
         );
 
         ui.add_space(16.0);
@@ -161,12 +170,8 @@ impl MxRunApp {
             ui.label(RichText::new("下载地址").size(13.0));
             ui.add_space(8.0);
             let link = ui.add(
-                egui::Label::new(
-                    RichText::new(DOWNLOAD_URL)
-                        .size(12.0)
-                        .color(pal().accent),
-                )
-                .sense(egui::Sense::click()),
+                egui::Label::new(RichText::new(DOWNLOAD_URL).size(12.0).color(pal().accent))
+                    .sense(egui::Sense::click()),
             );
             if link.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -222,7 +227,10 @@ impl MxRunApp {
 
         // The first look at this page tests both tools, so the guide below is
         // based on "does it search", not just "is the file there".
-        if self.settings.tool_checks.is_empty() && self.settings.tool_check_job.is_none() && self.search_tools.any() {
+        if self.settings.tool_checks.is_empty()
+            && self.settings.tool_check_job.is_none()
+            && self.search_tools.any()
+        {
             self.start_tool_check(ui.ctx());
         }
         self.poll_tool_check(ui.ctx());
@@ -230,7 +238,8 @@ impl MxRunApp {
         // --- one row per tool: where it is, and whether it answers ---
         for engine in [Engine::Es, Engine::Ae] {
             let path = self.search_tools.path(engine).cloned();
-            let check = self.settings
+            let check = self
+                .settings
                 .tool_checks
                 .iter()
                 .find(|(e, _)| *e == engine)
@@ -258,7 +267,11 @@ impl MxRunApp {
             if let Some((text, color)) = verdict {
                 ui.horizontal(|ui| {
                     ui.add_space(60.0);
-                    ui.label(RichText::new(truncate_chars(&text, 90)).size(11.0).color(color));
+                    ui.label(
+                        RichText::new(truncate_chars(&text, 90))
+                            .size(11.0)
+                            .color(color),
+                    );
                 });
             }
         }
@@ -307,8 +320,18 @@ impl MxRunApp {
                 .size(11.0)
                 .color(pal().text_faint),
         );
-        self.render_tool_path_input(ui, Engine::Es, "es_path", "例如 C:\\Program Files\\Everything\\es.exe");
-        self.render_tool_path_input(ui, Engine::Ae, "ae_path", "例如 D:\\Tools\\anything\\ae.exe");
+        self.render_tool_path_input(
+            ui,
+            Engine::Es,
+            "es_path",
+            "例如 C:\\Program Files\\Everything\\es.exe",
+        );
+        self.render_tool_path_input(
+            ui,
+            Engine::Ae,
+            "ae_path",
+            "例如 D:\\Tools\\anything\\ae.exe",
+        );
 
         ui.add_space(10.0);
         ui.separator();
@@ -345,7 +368,8 @@ impl MxRunApp {
             if resp.lost_focus() {
                 let list = split_exclusions(&text);
                 self.file_exclusions = list.clone();
-                self.store.set_config("file_exclude", &join_exclusions(&list));
+                self.store
+                    .set_config("file_exclude", &join_exclusions(&list));
                 log_line(&format!("files: exclusions saved ({} entries)", list.len()));
             }
             if ui.button("恢复默认").clicked() {
@@ -353,10 +377,8 @@ impl MxRunApp {
                     .iter()
                     .map(|s| s.to_string())
                     .collect();
-                self.store.set_config(
-                    "file_exclude",
-                    &join_exclusions(&self.file_exclusions),
-                );
+                self.store
+                    .set_config("file_exclude", &join_exclusions(&self.file_exclusions));
                 self.status = "已恢复默认排除规则".to_string();
             }
             ui.label(
@@ -403,7 +425,11 @@ impl MxRunApp {
         match rx.try_recv() {
             Ok(checks) => {
                 for (engine, verdict) in &checks {
-                    log_line(&format!("files: check {} -> {:?}", engine.exe_name(), verdict));
+                    log_line(&format!(
+                        "files: check {} -> {:?}",
+                        engine.exe_name(),
+                        verdict
+                    ));
                 }
                 self.settings.tool_checks = checks;
                 self.settings.tool_check_job = None;
@@ -535,12 +561,22 @@ impl MxRunApp {
     /// The manual-path box for one tool. The text lives in `self`, not in a
     /// fresh read of the config each frame, so typing and pasting survive the
     /// next repaint.
-    fn render_tool_path_input(&mut self, ui: &mut egui::Ui, engine: filesearch::Engine, key: &str, hint: &str) {
+    fn render_tool_path_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        engine: filesearch::Engine,
+        key: &str,
+        hint: &str,
+    ) {
         let configured = self.store.get_config(key).unwrap_or_default().to_string();
         ui.horizontal(|ui| {
             ui.add_sized(
                 [52.0, 18.0],
-                egui::Label::new(RichText::new(engine.exe_name()).size(12.0).color(pal().text_dim)),
+                egui::Label::new(
+                    RichText::new(engine.exe_name())
+                        .size(12.0)
+                        .color(pal().text_dim),
+                ),
             );
             let edit = match engine {
                 filesearch::Engine::Es => &mut self.settings.es_path_edit,
@@ -571,7 +607,10 @@ impl MxRunApp {
                     (Some(p), false) => format!("已指定 {name}：{}，正在测试…", p.display()),
                     (None, false) => format!("这个路径下没有 {name}：{value}"),
                 };
-                log_line(&format!("files: {key} configured {:?} -> {:?}", value, found));
+                log_line(&format!(
+                    "files: {key} configured {:?} -> {:?}",
+                    value, found
+                ));
                 self.search_tools.set(engine, found);
                 self.start_tool_check(ui.ctx());
             }
@@ -586,7 +625,10 @@ impl MxRunApp {
             let mut picked = self.theme;
             for choice in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
                 if ui
-                    .selectable_label(self.theme == choice, RichText::new(choice.label()).size(13.0))
+                    .selectable_label(
+                        self.theme == choice,
+                        RichText::new(choice.label()).size(13.0),
+                    )
                     .clicked()
                 {
                     picked = choice;
@@ -626,17 +668,17 @@ impl MxRunApp {
         ui.add_space(6.0);
 
         let mut on = self.store.get_config(DISCOVERY_KEY).as_deref() != Some("0");
-        let running = self
-            .discovery
-            .lock()
-            .map(|g| g.running)
-            .unwrap_or(false);
+        let running = self.discovery.lock().map(|g| g.running).unwrap_or(false);
 
         if ui
-            .checkbox(&mut on, RichText::new("自动扫描开始菜单（新装的软件自动进列表）").size(13.0))
+            .checkbox(
+                &mut on,
+                RichText::new("自动扫描开始菜单（新装的软件自动进列表）").size(13.0),
+            )
             .changed()
         {
-            self.store.set_config(DISCOVERY_KEY, if on { "1" } else { "0" });
+            self.store
+                .set_config(DISCOVERY_KEY, if on { "1" } else { "0" });
             self.discovery_pending = on.then_some(false);
             self.status = if on {
                 "已开启自动发现，稍后会扫一次".into()
@@ -696,7 +738,14 @@ impl MxRunApp {
                 .size(13.0)
                 .color(if autostart { pal().ok } else { pal().text_dim }),
             );
-            if ui.button(if autostart { "关闭自启" } else { "开机自启" }).clicked() {
+            if ui
+                .button(if autostart {
+                    "关闭自启"
+                } else {
+                    "开机自启"
+                })
+                .clicked()
+            {
                 let outcome = if autostart {
                     integrate::disable_autostart()
                 } else {
@@ -708,7 +757,11 @@ impl MxRunApp {
                 self.status = match outcome {
                     Ok(()) => {
                         log_line(&format!("autostart: now enabled={}", !autostart));
-                        if autostart { "已关闭开机自启".into() } else { "已设置开机自启（登录后静默进托盘）".to_string() }
+                        if autostart {
+                            "已关闭开机自启".into()
+                        } else {
+                            "已设置开机自启（登录后静默进托盘）".to_string()
+                        }
                     }
                     Err(e) => {
                         log_line(&format!("autostart: failed: {e}"));
@@ -732,9 +785,13 @@ impl MxRunApp {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(if sendto { "✓ 已加入「发送到」菜单" } else { "· 未加入「发送到」菜单" })
-                    .size(13.0)
-                    .color(if sendto { pal().ok } else { pal().text_dim }),
+                RichText::new(if sendto {
+                    "✓ 已加入「发送到」菜单"
+                } else {
+                    "· 未加入「发送到」菜单"
+                })
+                .size(13.0)
+                .color(if sendto { pal().ok } else { pal().text_dim }),
             );
             if ui.button(if sendto { "移除" } else { "加入" }).clicked() {
                 let outcome = if sendto {
@@ -748,7 +805,11 @@ impl MxRunApp {
                         // Touching the switch is an answer to the first-run
                         // question, whichever way it went.
                         integrate::mark_integration_asked();
-                        if sendto { "已从「发送到」菜单移除".into() } else { "已加入「发送到」菜单".to_string() }
+                        if sendto {
+                            "已从「发送到」菜单移除".into()
+                        } else {
+                            "已加入「发送到」菜单".to_string()
+                        }
                     }
                     Err(e) => {
                         log_line(&format!("integration: sendto failed: {e}"));
@@ -760,9 +821,13 @@ impl MxRunApp {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(if menu { "✓ 已注册文件和目录右键菜单" } else { "· 未注册右键菜单" })
-                    .size(13.0)
-                    .color(if menu { pal().ok } else { pal().text_dim }),
+                RichText::new(if menu {
+                    "✓ 已注册文件和目录右键菜单"
+                } else {
+                    "· 未注册右键菜单"
+                })
+                .size(13.0)
+                .color(if menu { pal().ok } else { pal().text_dim }),
             );
             if ui.button(if menu { "移除" } else { "注册" }).clicked() {
                 let outcome = if menu {
@@ -790,10 +855,12 @@ impl MxRunApp {
 
         ui.add_space(6.0);
         ui.label(
-            RichText::new("两种方式都只会调起一个小确认框，主窗口不会弹出来打扰你。\n\
-                           右键菜单写在 HKCU 下，不需要管理员权限。")
-                .size(12.0)
-                .color(pal().text_dim),
+            RichText::new(
+                "两种方式都只会调起一个小确认框，主窗口不会弹出来打扰你。\n\
+                           右键菜单写在 HKCU 下，不需要管理员权限。",
+            )
+            .size(12.0)
+            .color(pal().text_dim),
         );
     }
 }

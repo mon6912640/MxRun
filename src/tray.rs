@@ -1,7 +1,10 @@
-use crate::{ipc, log_line, build_tray_icon, window::*, ADD_SIZE, MANAGER_SIZE};
+use crate::{ADD_SIZE, MANAGER_SIZE, build_tray_icon, ipc, log_line, window::*};
 use eframe::egui;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tray_icon::{
     TrayIcon, TrayIconBuilder, TrayIconEvent,

@@ -1,4 +1,15 @@
-use super::*;
+use crate::input::{QUOTE_ROW, SEMICOLON_ROW, consume_bare_digit, consume_digit};
+use crate::ui::forms::AddForm;
+use crate::ui::theme::{apply_card_style, apply_theme_choice, pal};
+use crate::window::{
+    CARD_RADIUS, FOCUS_EVER_HELD, QUITTING, WAKE_T0_US, anim_ms, apply_backdrop,
+    apply_round_corners, drag_window, foreground_is_ours, hide_all_our_windows, hide_window,
+    main_hwnd, show_window, us_since_start, window_on_screen, window_visible,
+};
+use crate::{
+    Color32, Duration, Key, MxRunApp, Ordering, discover, egui, foreground_report, log_line,
+    silent_start,
+};
 
 impl eframe::App for MxRunApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -103,7 +114,10 @@ impl eframe::App for MxRunApp {
             if self.silent_until.is_none() {
                 self.silent_until = Some(std::time::Instant::now() + Duration::from_secs(3));
             }
-            if self.silent_until.is_some_and(|t| std::time::Instant::now() < t) {
+            if self
+                .silent_until
+                .is_some_and(|t| std::time::Instant::now() < t)
+            {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
@@ -136,7 +150,10 @@ impl eframe::App for MxRunApp {
         // `spawn_discovery`): never in front of the first frame.
         if self.first_frame_logged
             && self.discovery_pending.is_some()
-            && self.discovery.lock().is_ok_and(|g| !g.running && g.output.is_none())
+            && self
+                .discovery
+                .lock()
+                .is_ok_and(|g| !g.running && g.output.is_none())
             && let Some(force) = self.discovery_pending.take()
         {
             // The snapshot the worker needs is read here, on the thread that
@@ -150,7 +167,9 @@ impl eframe::App for MxRunApp {
 
         // The after-add note dismisses itself (and takes the window with it).
         if let Some(toast) = self.toast.as_ref() {
-            let left = toast.until.saturating_duration_since(std::time::Instant::now());
+            let left = toast
+                .until
+                .saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 log_line("add: note elapsed, hiding");
                 self.dismiss_toast(&ctx);
@@ -259,22 +278,38 @@ impl eframe::App for MxRunApp {
             self.repair = None;
             self.list.pending_delete = None;
         }
-        if !self.manager.active && self.list.pending_delete.is_some()
-            && (ctx.input(|i| i.events.iter().any(|e| matches!(e,
-                egui::Event::Key { key, pressed: true, .. } if *key != Key::Delete)))
-                || self.selected_launcher_item().map(|i| &i.id) != self.list.pending_delete.as_ref())
+        if !self.manager.active
+            && self.list.pending_delete.is_some()
+            && (ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(e,
+                egui::Event::Key { key, pressed: true, .. } if *key != Key::Delete)
+                })
+            }) || self.selected_launcher_item().map(|i| &i.id)
+                != self.list.pending_delete.as_ref())
         {
             self.list.pending_delete = None;
             self.reset_status();
         }
-        if !self.settings.visible && !self.ask_integration && self.toast.is_none()
-            && self.add.is_none() && self.prompt.is_none() && !self.files.active && !self.calc_mode
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5)) {
+        if !self.settings.visible
+            && !self.ask_integration
+            && self.toast.is_none()
+            && self.add.is_none()
+            && self.prompt.is_none()
+            && !self.files.active
+            && !self.calc_mode
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5))
+        {
             self.request_refresh(&ctx);
         }
-        if self.repair.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)
-            || i.key_pressed(Key::Delete) || i.key_pressed(Key::F2)
-            || i.key_pressed(Key::Insert)) {
+        if self.repair.is_some()
+            && ctx.input(|i| {
+                i.key_pressed(Key::Escape)
+                    || i.key_pressed(Key::Delete)
+                    || i.key_pressed(Key::F2)
+                    || i.key_pressed(Key::Insert)
+            })
+        {
             self.repair = None;
         }
         // Global key handling (order matters: settings capture eats keys first,
@@ -387,7 +422,10 @@ impl eframe::App for MxRunApp {
                 // Nothing matched: offer to add it, the way AltRun did
                 // ("无此项 "%s", 添加它?"). This is the launcher's own way in,
                 // next to the right-click one.
-                if !self.files.active && self.list.results.is_empty() && !self.list.input.trim().is_empty() {
+                if !self.files.active
+                    && self.list.results.is_empty()
+                    && !self.list.input.trim().is_empty()
+                {
                     let seed = self.list.input.trim().to_string();
                     log_line(&format!("add: open for unmatched query {seed:?}"));
                     self.add = Some(AddForm::blank(&seed));
@@ -402,8 +440,8 @@ impl eframe::App for MxRunApp {
                 self.list.scroll_selected = true;
             }
             if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !self.list.results.is_empty() {
-                self.list.selected =
-                    (self.list.selected + self.list.results.len() - 1) % self.list.results.len().max(1);
+                self.list.selected = (self.list.selected + self.list.results.len() - 1)
+                    % self.list.results.len().max(1);
                 self.list.scroll_selected = true;
             }
             // Tab / Shift+Tab walk the list like ↓ / ↑ (AltRun's binding).
@@ -418,8 +456,8 @@ impl eframe::App for MxRunApp {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Tab))
                 && !self.list.results.is_empty()
             {
-                self.list.selected =
-                    (self.list.selected + self.list.results.len() - 1) % self.list.results.len().max(1);
+                self.list.selected = (self.list.selected + self.list.results.len() - 1)
+                    % self.list.results.len().max(1);
                 self.list.scroll_selected = true;
             }
             // Ctrl/Alt+digit runs the Nth row; `;` and `'` are AltRun's own
@@ -507,52 +545,50 @@ impl eframe::App for MxRunApp {
                 ),
             ));
 
-        egui::CentralPanel::default()
-            .frame(panel)
-            .show(ui, |ui| {
-                // Fade the *contents* too: the frame's own alpha is handled
-                // above, and `set_opacity` covers everything drawn inside.
-                ui.set_opacity(self.anim_t);
-                // Dragging the card moves the window: the OS runs its own move
-                // loop (`drag_window`), which is why the position can be saved
-                // the moment the call returns. Registered before the views so
-                // that text fields and buttons — added later and therefore on
-                // top — keep their own drag behaviour (text selection).
-                //
-                // The rect is the *whole window*, not `ui.max_rect()`: with the
-                // card now full of content (search box, a list that fills the
-                // card, the status strip), the frame's 18px margin was the only
-                // thing left to grab, which read as "there is nowhere to drag"
-                // (reported 2026-09-19).
-                let bg = ui.interact(
+        egui::CentralPanel::default().frame(panel).show(ui, |ui| {
+            // Fade the *contents* too: the frame's own alpha is handled
+            // above, and `set_opacity` covers everything drawn inside.
+            ui.set_opacity(self.anim_t);
+            // Dragging the card moves the window: the OS runs its own move
+            // loop (`drag_window`), which is why the position can be saved
+            // the moment the call returns. Registered before the views so
+            // that text fields and buttons — added later and therefore on
+            // top — keep their own drag behaviour (text selection).
+            //
+            // The rect is the *whole window*, not `ui.max_rect()`: with the
+            // card now full of content (search box, a list that fills the
+            // card, the status strip), the frame's 18px margin was the only
+            // thing left to grab, which read as "there is nowhere to drag"
+            // (reported 2026-09-19).
+            let bg = ui.interact(
+                ctx.content_rect(),
+                ui.id().with("card-drag"),
+                egui::Sense::drag(),
+            );
+            // Rect bookkeeping for the "where can I drag?" question: the
+            // handle must cover the whole card, not just the content area.
+            if std::env::var_os("MXRUN_SELFTEST_RECTS").is_some() && !self.logged_drag_rect {
+                self.logged_drag_rect = true;
+                log_line(&format!(
+                    "layout: drag handle {:?}, window {:?}, content clip {:?}",
+                    bg.rect,
                     ctx.content_rect(),
-                    ui.id().with("card-drag"),
-                    egui::Sense::drag(),
-                );
-                // Rect bookkeeping for the "where can I drag?" question: the
-                // handle must cover the whole card, not just the content area.
-                if std::env::var_os("MXRUN_SELFTEST_RECTS").is_some() && !self.logged_drag_rect {
-                    self.logged_drag_rect = true;
-                    log_line(&format!(
-                        "layout: drag handle {:?}, window {:?}, content clip {:?}",
-                        bg.rect,
-                        ctx.content_rect(),
-                        ui.clip_rect()
-                    ));
-                }
-                if bg.drag_started()
-                    && let Some(hwnd) = main_hwnd()
-                {
-                    drag_window(hwnd);
-                    self.save_position();
-                }
+                    ui.clip_rect()
+                ));
+            }
+            if bg.drag_started()
+                && let Some(hwnd) = main_hwnd()
+            {
+                drag_window(hwnd);
+                self.save_position();
+            }
 
-                if self.settings.visible {
-                    self.render_settings(ui);
-                } else {
-                    self.render_search(ui, &ctx);
-                }
-            });
+            if self.settings.visible {
+                self.render_settings(ui);
+            } else {
+                self.render_search(ui, &ctx);
+            }
+        });
 
         self.poll_repair(&ctx);
         // A `@` query armed *this* frame still needs its debounce clock to

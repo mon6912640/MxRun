@@ -1,4 +1,7 @@
-use crate::{exec, store::{Item, Health, Effect}};
+use crate::{
+    exec,
+    store::{Effect, Health, Item},
+};
 
 /// Turn a launcher command's target into a path the shell can produce an icon
 /// for. Handles the shapes that appear in real command lists: a bare name
@@ -61,7 +64,9 @@ pub(crate) fn icon_source(target: &str) -> Option<std::path::PathBuf> {
     // how to image them — this is how a UWP app's logo is obtained
     // (`shell:AppsFolder\<AUMID>`). Passing them through unchanged is the whole
     // trick; `exists()` would always say no.
-    if t.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:")) {
+    if t.get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:"))
+    {
         return Some(std::path::PathBuf::from(t));
     }
     // "C:\path with spaces\app.exe" -arg

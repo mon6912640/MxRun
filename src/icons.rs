@@ -1,7 +1,7 @@
-use crate::{egui, icon_source, log_line, pal, Arc, Ordering, Color32, us_since_start, exec};
+use crate::{Arc, Color32, Ordering, egui, exec, icon_source, log_line, pal, us_since_start};
 use std::os::windows::ffi::OsStrExt;
-use windows::core::PCWSTR;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::core::PCWSTR;
 
 /// Both the placeholder and the loaded icon occupy this many logical points.
 pub(crate) const ICON_SIZE: f32 = 32.0;
@@ -85,8 +85,8 @@ pub(crate) fn icon_pixels(path: &std::path::Path, px: u32) -> Option<IconPixels>
 // output explicitly. This also handles a DDB with no directly readable bmBits.
 fn read_icon_bitmap(hbmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<IconPixels> {
     use windows::Win32::Graphics::Gdi::{
-        BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, GetDC,
-        GetDIBits, GetObjectW, ReleaseDC,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
+        ReleaseDC,
     };
     let mut bm = BITMAP::default();
     let got = unsafe {
@@ -121,8 +121,15 @@ fn read_icon_bitmap(hbmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Icon
         if dc.is_invalid() {
             return None;
         }
-        let lines = GetDIBits(dc, hbmp, 0, h as u32, Some(data.as_mut_ptr().cast()),
-            &mut info, DIB_RGB_COLORS);
+        let lines = GetDIBits(
+            dc,
+            hbmp,
+            0,
+            h as u32,
+            Some(data.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
         let _ = ReleaseDC(None, dc);
         lines
     };
@@ -139,8 +146,8 @@ type IconPixels = (usize, usize, Vec<u8>);
 
 fn scaled_icon(path: &std::path::Path, display: u32) -> Option<IconPixels> {
     use image::imageops::{FilterType, resize};
-    let (w, h, data) = icon_pixels(path, icon_source_px(display))
-        .or_else(|| icon_pixels(path, display))?;
+    let (w, h, data) =
+        icon_pixels(path, icon_source_px(display)).or_else(|| icon_pixels(path, display))?;
     // Filter premultiplied channels together so transparent edges stay clean.
     let src = image::RgbaImage::from_raw(w as u32, h as u32, data)?;
     let mut out = resize(&src, display, display, FilterType::Lanczos3);
@@ -156,11 +163,7 @@ fn scaled_icon(path: &std::path::Path, display: u32) -> Option<IconPixels> {
 
 /// Upload the worker's finished, display-sized bitmap.
 /// Only called from the UI thread, with pixels prepared by the icon worker.
-fn upload_icon(
-    ctx: &egui::Context,
-    key: &str,
-    (w, h, rgba): IconPixels,
-) -> egui::TextureHandle {
+fn upload_icon(ctx: &egui::Context, key: &str, (w, h, rgba): IconPixels) -> egui::TextureHandle {
     let image = egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
     ctx.load_texture(format!("icon:{key}"), image, egui::TextureOptions::LINEAR)
 }
@@ -348,7 +351,11 @@ fn spawn_icon_worker(
 
 /// Keep text in place while loading. Snap the texture to the physical pixel
 /// grid even at fractional Windows scaling so the GPU need not resample it.
-pub(crate) fn paint_row_icon(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>, category: &str) {
+pub(crate) fn paint_row_icon(
+    ui: &mut egui::Ui,
+    icon: Option<&egui::TextureHandle>,
+    category: &str,
+) {
     use egui::{Rect, Stroke, StrokeKind, pos2, vec2};
     let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON_SIZE), egui::Sense::hover());
     let painter = ui.painter();
@@ -356,7 +363,12 @@ pub(crate) fn paint_row_icon(ui: &mut egui::Ui, icon: Option<&egui::TextureHandl
         let scale = ui.ctx().pixels_per_point();
         let min = pos2((slot.left() * scale).round(), (slot.top() * scale).round()) / scale;
         let rect = Rect::from_min_size(min, icon.size_vec2() / scale);
-        painter.image(icon.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+        painter.image(
+            icon.id(),
+            rect,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color32::WHITE,
+        );
         return;
     }
 
@@ -364,7 +376,8 @@ pub(crate) fn paint_row_icon(ui: &mut egui::Ui, icon: Option<&egui::TextureHandl
     let stroke = Stroke::new(1.6, pal().text_dim);
     let at = |x, y| center + vec2(x, y);
     let line = |a, b| painter.line_segment([a, b], stroke);
-    let outline = |a, b| painter.rect_stroke(Rect::from_min_max(a, b), 2, stroke, StrokeKind::Inside);
+    let outline =
+        |a, b| painter.rect_stroke(Rect::from_min_max(a, b), 2, stroke, StrokeKind::Inside);
     match category {
         "网址" => {
             painter.circle_stroke(center, 10., stroke);
@@ -463,9 +476,9 @@ mod tests {
     use super::*;
     #[test]
     fn icon_sizes_follow_monitor_scale() {
-        for (scale, display, source) in [
-            (1.0, 32, 48), (1.25, 40, 64), (1.5, 48, 64), (2.0, 64, 96),
-        ] {
+        for (scale, display, source) in
+            [(1.0, 32, 48), (1.25, 40, 64), (1.5, 48, 64), (2.0, 64, 96)]
+        {
             assert_eq!(icon_display_px(scale), display);
             assert_eq!(icon_source_px(display), source);
         }
@@ -548,10 +561,17 @@ mod tests {
                 let (w, h, pixels) = scaled_icon(std::path::Path::new(&exe), display).unwrap();
                 assert_eq!((w as u32, h as u32), (display, display));
                 let (top, bottom) = pixels.split_at(pixels.len() / 2);
-                let white = |data: &[u8]| data.chunks_exact(4)
-                    .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
+                let white = |data: &[u8]| {
+                    data.chunks_exact(4)
+                        .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+                        .count()
+                };
                 assert!(white(top) > white(bottom), "{display}px: upside down");
-                assert!(pixels.chunks_exact(4).all(|p| p[..3].iter().all(|c| *c <= p[3])));
+                assert!(
+                    pixels
+                        .chunks_exact(4)
+                        .all(|p| p[..3].iter().all(|c| *c <= p[3]))
+                );
             }
         }
         println!("verified icon types: {checked:?}");

@@ -1,4 +1,10 @@
-use super::*;
+use crate::health::icon_source;
+use crate::ui::forms::{AddForm, Prompt, action_command};
+use crate::ui::rows::truncate_chars;
+use crate::window::{
+    current_position, force_foreground, hide_window, main_hwnd, set_remembered_position,
+};
+use crate::{Action, Health, Item, MxRunApp, egui, exec, log_line};
 
 impl MxRunApp {
     pub(crate) fn execute_selected(&mut self, ctx: &egui::Context) {
@@ -42,8 +48,16 @@ impl MxRunApp {
 
     /// All launcher gestures and the parameter prompt meet here. Only the
     /// first attempt can queue a repair. Record usage only after success.
-    pub(crate) fn launch_item(&mut self, ctx: &egui::Context, mut item: Item, mut prompt: Option<Prompt>, retry: bool) {
-        let Some(action) = item.default_action().cloned() else { return };
+    pub(crate) fn launch_item(
+        &mut self,
+        ctx: &egui::Context,
+        mut item: Item,
+        mut prompt: Option<Prompt>,
+        retry: bool,
+    ) {
+        let Some(action) = item.default_action().cloned() else {
+            return;
+        };
         let typed = prompt.as_ref().map(Prompt::value);
         match exec::run_with_arg(&item, &action, typed.as_deref()) {
             exec::Outcome::Started => {
@@ -133,7 +147,8 @@ impl MxRunApp {
     }
 
     /// `Insert`: a blank card, the same one the right-click path uses.
-    pub(crate) fn request_new(&mut self) {        log_line("add: open blank card (Insert)");
+    pub(crate) fn request_new(&mut self) {
+        log_line("add: open blank card (Insert)");
         self.add = Some(AddForm::blank(""));
         self.want_focus = true;
     }
@@ -255,7 +270,8 @@ impl MxRunApp {
 
     /// `Ctrl+D`: open the folder the selected item lives in, with the file
     /// selected — AltRun's "打开所在目录".
-    pub(crate) fn reveal_selected(&mut self) {        let Some(sc) = self.list.results.get(self.list.selected) else {
+    pub(crate) fn reveal_selected(&mut self) {
+        let Some(sc) = self.list.results.get(self.list.selected) else {
             return;
         };
         let item = self.row(sc.idx).item.clone();

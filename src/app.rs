@@ -1,4 +1,6 @@
 //! Shared application state, startup and cross-page operations.
+#[cfg(test)]
+mod smoke;
 mod state;
 use state::*;
 mod actions;
@@ -6,7 +8,24 @@ mod diagnostics;
 mod frame;
 mod query;
 
-use crate::*;
+use crate::file_mode::split_exclusions;
+use crate::icons::Icons;
+use crate::input::Prefix;
+use crate::search::Indexed;
+use crate::ui::forms::{AddForm, Prompt, Toast};
+use crate::ui::theme::{THEME_KEY, ThemeChoice, install_cjk_font, pal};
+use crate::window::{
+    anim_ms, applied_size_of, hide_window, main_hwnd, place_for, set_remembered_position,
+    stored_position,
+};
+use crate::{
+    ADD_SIZE, ANIM_RISE, Arc, Color32, Config, DEFAULT_HOTKEY, DISCOVERY_KEY, Duration,
+    GlobalHotKeyManager, Health, LAUNCHER_SIZE, MANAGER_SIZE, Matcher, Mutex, PENDING_PATHS,
+    SETTINGS_SIZE, Store, TrayIcon, current_exe_path, discover, egui, exe_build_stamp,
+    file_card_size, filesearch, integrate, log_line, parse_hotkey, repair, silent_start, store,
+    tray,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Where the last discovery run ended up, shared with the UI thread.
 #[derive(Default)]
@@ -16,6 +35,12 @@ pub(crate) struct DiscoveryState {
     output: Option<discover::ScanOutput>,
     /// Set while a scan is running, so a second one is not started.
     pub(crate) running: bool,
+}
+
+/// OS resources live for as long as the real desktop application.
+pub(crate) struct Desktop {
+    pub(crate) hotkeys: GlobalHotKeyManager,
+    _tray: TrayIcon,
 }
 
 pub(crate) struct MxRunApp {
@@ -79,8 +104,7 @@ pub(crate) struct MxRunApp {
     /// Window size the app last applied, so it only resizes on a mode change.
     applied_size: [f32; 2],
     pub(crate) hotkey_str: String,
-    pub(crate) hotkey_manager: GlobalHotKeyManager,
-    _tray: TrayIcon,
+    pub(crate) desktop: Option<Desktop>,
     pub(crate) status: String,
     /// Items whose target no longer exists, as of the last health check. Shown
     /// in the manager as a "失效" tag plus a one-click cleanup.
@@ -180,13 +204,14 @@ impl MxRunApp {
             .get_config("hotkey")
             .filter(|s| parse_hotkey(s).is_some())
             .unwrap_or_else(|| DEFAULT_HOTKEY.to_string());
-        let manager =
-            GlobalHotKeyManager::new().map_err(|e| format!("无法初始化全局热键：{e}"))?;
+        let manager = GlobalHotKeyManager::new().map_err(|e| format!("无法初始化全局热键：{e}"))?;
         let mut startup_note: Option<String> = None;
         let registered = parse_hotkey(&hotkey_str)
             .map(|hk| manager.register(hk).is_ok())
             .unwrap_or(false);
-        log_line(&format!("startup: hotkey={hotkey_str} registered={registered}"));
+        log_line(&format!(
+            "startup: hotkey={hotkey_str} registered={registered}"
+        ));
         // Which binary is this? Added after "typing @ closed the window" turned
         // out to be an *older* exe still resident in the tray (2026-09-19).
         log_line(&format!("startup: exe built {}", exe_build_stamp()));
@@ -216,6 +241,35 @@ impl MxRunApp {
 
         let (tray, requests) = tray::install(&cc.egui_ctx)?;
 
+        let desktop = Desktop {
+            hotkeys: manager,
+            _tray: tray,
+        };
+        let mut app = Self::from_store(
+            &cc.egui_ctx,
+            store,
+            Some((desktop, requests)),
+            hotkey_str,
+            ask_integration,
+        );
+        if let Some(note) = startup_note {
+            app.status = note;
+        }
+
+        // The hotkey thread needs the last position before the first wake.
+        set_remembered_position(stored_position(&app.store));
+        app.run_startup_checks(cc);
+        Ok(app)
+    }
+
+    fn from_store(
+        ctx: &egui::Context,
+        store: Store,
+        native: Option<(Desktop, tray::Requests)>,
+        hotkey_str: String,
+        ask_integration: bool,
+    ) -> Self {
+        let (desktop, requests) = native.unzip();
         let mut app = Self {
             files: FilesState::default(),
             settings: SettingsState {
@@ -247,7 +301,7 @@ impl MxRunApp {
                 .get_config("file_exclude_on")
                 .map(|v| v != "0")
                 .unwrap_or(true),
-            icons: Icons::new(&cc.egui_ctx),
+            icons: Icons::new(ctx),
             matcher: Matcher::new(Config::DEFAULT),
             prompt: None,
             calc_result: None,
@@ -271,7 +325,7 @@ impl MxRunApp {
             // (leaving it None here meant the check stayed dormant until the
             // window had been hidden and re-shown at least once).
             shown_at: Some(std::time::Instant::now()),
-            requests,
+            requests: requests.unwrap_or_default(),
             add: None,
             toast: None,
             ask_integration,
@@ -296,28 +350,17 @@ impl MxRunApp {
             first_frame_logged: false,
             logo: None,
             store,
-            hotkey_manager: manager,
+            desktop,
             hotkey_str,
-            _tray: tray,
         };
         app.reset_status();
-        if let Some(note) = startup_note {
-            app.status = note;
-        }
-        app.rebuild_index(&cc.egui_ctx);
+        app.rebuild_index(ctx);
         // Files this launcher opened before: used by `@` mode's ranking and by
         // its "recently opened" list when the query is empty.
         app.files.opened = app.store.file_open_counts();
         app.refresh_search();
 
-        // Where the card was last left (AltRun's WinTop/WinLeft): the hotkey
-        // thread needs it, and it does not own the database, so hand it over
-        // through the process-wide slot.
-        let pos = stored_position(&app.store);
-        set_remembered_position(pos);
-
-        app.run_startup_checks(cc);
-        Ok(app)
+        app
     }
 
     pub(crate) fn reset_status(&mut self) {
@@ -496,7 +539,11 @@ impl MxRunApp {
             return;
         };
         let selected = if self.manager.active {
-            self.list.results.get(self.list.selected).and_then(|r| self.items.get(r.idx)).map(|i| i.item.id.clone())
+            self.list
+                .results
+                .get(self.list.selected)
+                .and_then(|r| self.items.get(r.idx))
+                .map(|i| i.item.id.clone())
         } else {
             self.selected_launcher_item().map(|item| item.id.clone())
         };
@@ -504,7 +551,11 @@ impl MxRunApp {
         log_line(&format!("discover: {}", report.summary()));
         self.discovery_note = report.human();
         self.rebuild_index(ctx);
-        self.broken_count = self.items.iter().filter(|i| i.item.health == Health::Broken).count();
+        self.broken_count = self
+            .items
+            .iter()
+            .filter(|i| i.item.health == Health::Broken)
+            .count();
         self.refresh_search();
         if let Some(id) = selected {
             self.select_id(&id);
@@ -514,12 +565,17 @@ impl MxRunApp {
         }
         if report.forced {
             self.icons.invalidate();
-            let note = format!("刷新完成 · 新增 {} 项 · 修复 {} 项 · 仍有 {} 项失效",
-                report.added, report.repaired, self.broken_count);
+            let note = format!(
+                "刷新完成 · 新增 {} 项 · 修复 {} 项 · 仍有 {} 项失效",
+                report.added, report.repaired, self.broken_count
+            );
             log_line(&note);
             self.refresh_note = Some((std::time::Instant::now() + Duration::from_secs(4), note));
         } else if report.added > 0 || report.repaired > 0 {
-            self.status = format!("{} · 可在设置里关闭，或在快捷项管理里清理", self.discovery_note);
+            self.status = format!(
+                "{} · 可在设置里关闭，或在快捷项管理里清理",
+                self.discovery_note
+            );
         }
     }
 
@@ -546,7 +602,10 @@ impl MxRunApp {
                 (Ok(_), Ok(n)) => format!("已加入右键菜单（{n} 处）和「发送到」"),
                 (Err(e), _) | (_, Err(e)) => format!("注册失败：{e}"),
             };
-            log_line(&format!("integration: first-run answer=yes, status={:?}", self.status));
+            log_line(&format!(
+                "integration: first-run answer=yes, status={:?}",
+                self.status
+            ));
         } else {
             self.status = "好的，随时可以在设置里加入右键菜单".to_string();
             log_line("integration: first-run answer=no");

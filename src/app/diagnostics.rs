@@ -1,4 +1,8 @@
-use super::*;
+use crate::input::ListSnapshot;
+use crate::search::SourceFilter;
+use crate::ui::forms::action_command;
+use crate::window::set_remembered_position;
+use crate::{Duration, MxRunApp, Ordering, PENDING_PATHS, log_line};
 
 impl MxRunApp {
     pub(super) fn run_startup_checks(&mut self, cc: &eframe::CreationContext<'_>) {
@@ -55,7 +59,8 @@ impl MxRunApp {
         if let Ok(spec) = std::env::var("MXRUN_SELFTEST_ROW")
             && let Ok(row) = spec.trim().parse::<usize>()
         {
-            let title = self.list
+            let title = self
+                .list
                 .results
                 .get(row.saturating_sub(1))
                 .map(|sc| self.items[sc.idx].item.title.clone());
@@ -187,7 +192,10 @@ impl MxRunApp {
                     log_line(&format!("selftest: file search error: {err}"));
                 }
             }
-            log_line(&format!("selftest: query={query:?} rows={}", self.list.results.len()));
+            log_line(&format!(
+                "selftest: query={query:?} rows={}",
+                self.list.results.len()
+            ));
             for (row, sc) in self.list.results.iter().enumerate() {
                 let it = if self.files.active {
                     &self.files.rows[sc.idx]
@@ -225,10 +233,15 @@ impl MxRunApp {
                                 p.suggestions.len()
                             ));
                         }
-                        None => log_line("selftest: MXRUN_SELFTEST_PARAM set, but no prompt opened"),
+                        None => {
+                            log_line("selftest: MXRUN_SELFTEST_PARAM set, but no prompt opened")
+                        }
                     }
                     self.finish_prompt(&ctx);
-                    log_line(&format!("selftest: after parameter status={:?}", self.status));
+                    log_line(&format!(
+                        "selftest: after parameter status={:?}",
+                        self.status
+                    ));
                 }
                 // `MXRUN_SELFTEST_EDIT=1` drives the F2 path: open the card on
                 // the first row, change the command line, save. **It really

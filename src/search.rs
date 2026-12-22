@@ -1,7 +1,13 @@
-use crate::{discover, store::{Item, Store, frecency_bonus}, SCORE_GATE};
-use nucleo_matcher::{Matcher, Utf32Str, pattern::Pattern};
+use crate::{
+    SCORE_GATE, discover,
+    store::{Item, Store, frecency_bonus},
+};
 #[cfg(test)]
-use nucleo_matcher::{Config, pattern::{CaseMatching, Normalization}};
+use nucleo_matcher::{
+    Config,
+    pattern::{CaseMatching, Normalization},
+};
+use nucleo_matcher::{Matcher, Utf32Str, pattern::Pattern};
 use pinyin::ToPinyin;
 
 // ---------- search data structures ----------
@@ -52,7 +58,11 @@ pub(crate) fn rank_item(
     buf.clear();
     idx_buf.clear();
     let title_score = pattern.indices(Utf32Str::new(&it.item.title, buf), matcher, idx_buf);
-    let hits = if title_score.is_some() { idx_buf.clone() } else { Vec::new() };
+    let hits = if title_score.is_some() {
+        idx_buf.clone()
+    } else {
+        Vec::new()
+    };
 
     buf.clear();
     let hay_score = pattern.score(Utf32Str::new(&it.searchable, buf), matcher);
@@ -61,7 +71,11 @@ pub(crate) fn rank_item(
         (Some(s), hs) => {
             let s = s as f64;
             let alt = hs.map(|x| x as f64 * 0.9).unwrap_or(0.0);
-            if s >= alt { (s, hits) } else { (alt, Vec::new()) }
+            if s >= alt {
+                (s, hits)
+            } else {
+                (alt, Vec::new())
+            }
         }
         (None, Some(s)) => (s as f64 * 0.9, Vec::new()),
         (None, None) => return None,
@@ -218,13 +232,7 @@ pub(crate) fn rank_all(items: &[Indexed], query: &str, limit: usize) -> Vec<(Str
     scored
         .into_iter()
         .take(limit)
-        .map(|sc| {
-            (
-                items[sc.idx].item.title.clone(),
-                sc.score,
-                sc.strong,
-            )
-        })
+        .map(|sc| (items[sc.idx].item.title.clone(), sc.score, sc.strong))
         .collect()
 }
 

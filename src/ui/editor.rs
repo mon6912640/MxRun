@@ -1,4 +1,11 @@
-use crate::*;
+use crate::ui::forms::{AddForm, AddOrigin, Toast, action_command};
+use crate::ui::rows::truncate_chars;
+use crate::ui::theme::pal;
+use crate::window::hide_window;
+use crate::{
+    Action, Duration, Effect, FontId, Health, Item, Key, MxRunApp, RichText, discover, egui,
+    integrate, log_line, repair,
+};
 
 impl MxRunApp {
     // ---------- add / edit card ----------
@@ -13,7 +20,11 @@ impl MxRunApp {
             return;
         }
         let first = paths.remove(0);
-        log_line(&format!("add: open for {:?} (queue={})", first, paths.len()));
+        log_line(&format!(
+            "add: open for {:?} (queue={})",
+            first,
+            paths.len()
+        ));
         self.add = Some(AddForm::from_path(&first, paths));
         self.want_focus = true;
     }
@@ -32,7 +43,10 @@ impl MxRunApp {
             // Builtin verbs, clipboard copies and reveals have no command line
             // to edit — say so instead of showing an empty box.
             None => {
-                self.status = format!("「{}」是内建动作，暂时不能在界面里编辑", self.row(sc.idx).item.title);
+                self.status = format!(
+                    "「{}」是内建动作，暂时不能在界面里编辑",
+                    self.row(sc.idx).item.title
+                );
             }
         }
     }
@@ -69,7 +83,9 @@ impl MxRunApp {
             return;
         }
         for attempt in 1..=2 {
-            log_line(&format!("selftest: confirming the add card (attempt {attempt})"));
+            log_line(&format!(
+                "selftest: confirming the add card (attempt {attempt})"
+            ));
             self.confirm_add(ctx);
             match self.add.as_ref() {
                 Some(form) => log_line(&format!("selftest: card still open: {}", form.error)),
@@ -158,7 +174,9 @@ impl MxRunApp {
                 _ => {
                     // Nothing to edit in a builtin verb: store the text as a
                     // plain "open" action instead.
-                    action.effect = Effect::Open { target: command.clone() };
+                    action.effect = Effect::Open {
+                        target: command.clone(),
+                    };
                 }
             }
         } else {
@@ -173,7 +191,9 @@ impl MxRunApp {
         self.store
             .clear_deleted(&item.source.provider, &item.source.external_id);
         let saved = if item.source.external_id.is_empty() {
-            self.store.upsert_item(&item).map(|()| Some(item.id.clone()))
+            self.store
+                .upsert_item(&item)
+                .map(|()| Some(item.id.clone()))
         } else {
             self.store.upsert_from_source(item)
         };
@@ -289,8 +309,7 @@ impl MxRunApp {
         self.items
             .iter()
             .find(|i| {
-                i.keywords_lower.iter().any(|k| *k == kw)
-                    && Some(i.item.id.as_str()) != except_id
+                i.keywords_lower.iter().any(|k| *k == kw) && Some(i.item.id.as_str()) != except_id
             })
             .map(|i| i.item.clone())
     }
@@ -328,11 +347,11 @@ impl MxRunApp {
             "主窗口不会跳出来打扰你。写在 HKCU 下，不需要管理员权限，",
             "随时能在设置里移除。",
         ] {
-            ui.label(
-                RichText::new(line)
-                    .size(13.0)
-                    .color(if line.is_empty() { pal().text_faint } else { pal().text_dim }),
-            );
+            ui.label(RichText::new(line).size(13.0).color(if line.is_empty() {
+                pal().text_faint
+            } else {
+                pal().text_dim
+            }));
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
             ui.horizontal(|ui| {
@@ -424,21 +443,23 @@ impl MxRunApp {
         } else if form.source_path.is_empty() {
             "回车添加 · Esc 取消".to_string()
         } else {
-            format!("来自 {} · 回车添加 · Esc 取消", truncate_chars(&form.source_path, 46))
+            format!(
+                "来自 {} · 回车添加 · Esc 取消",
+                truncate_chars(&form.source_path, 46)
+            )
         };
         ui.label(RichText::new(note).size(11.0).color(pal().text_faint));
         if !form.error.is_empty() {
-            ui.label(
-                RichText::new(&form.error)
-                    .size(12.0)
-                    .color(pal().accent),
-            );
+            ui.label(RichText::new(&form.error).size(12.0).color(pal().accent));
         }
 
         // Buttons, flush right (Enter/Esc do the same thing).
         ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
             ui.horizontal(|ui| {
-                if ui.button(RichText::new(form.confirm_label()).size(14.0)).clicked() {
+                if ui
+                    .button(RichText::new(form.confirm_label()).size(14.0))
+                    .clicked()
+                {
                     confirm = true;
                 }
                 if ui.button(RichText::new("取消").size(14.0)).clicked() {

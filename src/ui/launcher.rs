@@ -1,4 +1,14 @@
-use crate::*;
+use crate::file_mode::file_category;
+use crate::icons::paint_row_icon;
+use crate::input::{Prefix, calc_expression};
+use crate::search::Scored;
+use crate::ui::rows::{MenuAction, RowKind, launch_label, row_detail, row_menu_ui};
+use crate::ui::theme::pal;
+use crate::window::{drag_window, main_hwnd};
+use crate::{
+    Color32, FontId, Health, INDEX_COL_W, INDEX_SIZE, Key, LayoutJob, MxRunApp, RichText,
+    TextFormat, egui, log_line, repair, search_box,
+};
 
 impl MxRunApp {
     fn name_layout_job(&self, sc: &Scored) -> LayoutJob {
@@ -115,11 +125,7 @@ impl MxRunApp {
                     .sense(egui::Sense::hover()),
             );
             ui.add_space(2.0);
-            let title = ui.label(
-                RichText::new("MxRun")
-                    .size(12.0)
-                    .color(pal().text_dim),
-            );
+            let title = ui.label(RichText::new("MxRun").size(12.0).color(pal().text_dim));
             let grip = egui::Rect::from_center_size(
                 egui::pos2(ui.max_rect().center().x, title.rect.center().y),
                 egui::vec2(GRIP_W, 3.0),
@@ -159,7 +165,10 @@ impl MxRunApp {
         let status_rect = self.render_status_bar(ui);
 
         // --- Calculator result ---
-        if self.calc_mode && self.calc_result.is_none() && !calc_expression(&self.list.input).is_empty() {
+        if self.calc_mode
+            && self.calc_result.is_none()
+            && !calc_expression(&self.list.input).is_empty()
+        {
             // A `=` mode with nothing to show: say what it wants rather than
             // falling through to "no matches".
             ui.label(
@@ -202,7 +211,9 @@ impl MxRunApp {
                     format!("文件搜索 · 使用 {} 索引", self.file_index_name()),
                     pal().text_dim,
                 ),
-                None if self.files.answered != query => ("正在搜索文件…".to_string(), pal().text_dim),
+                None if self.files.answered != query => {
+                    ("正在搜索文件…".to_string(), pal().text_dim)
+                }
                 None => (
                     format!("没有匹配的文件（{} 索引里没找到）", self.file_index_name()),
                     pal().text_dim,
@@ -212,9 +223,11 @@ impl MxRunApp {
             if self.files.error.is_some() {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("设置 → 文件搜索 里有指引：es.exe 用不了时可以改用 anything 的 ae.exe")
-                        .size(12.0)
-                        .color(pal().text_faint),
+                    RichText::new(
+                        "设置 → 文件搜索 里有指引：es.exe 用不了时可以改用 anything 的 ae.exe",
+                    )
+                    .size(12.0)
+                    .color(pal().text_faint),
                 );
             }
             return;
@@ -244,204 +257,236 @@ impl MxRunApp {
                 ..Default::default()
             })
             .show(ui, |ui| {
-        for row in 0..self.list.results.len() {
-            let sc = &self.list.results[row];
-            // A field slice, not `self.row(..)`: a method call borrows all of
-            // `self`, and this body needs `self.icons` mutably at the same time.
-            // `get` + `continue`: this is the line that used to panic and take the
-            // process with it when `results` and `file_rows` disagreed.
-            let Some(item) = (if self.files.active {
-                self.files.rows.get(sc.idx)
-            } else {
-                self.items.get(sc.idx)
-            }) else {
-                continue;
-            };
-            let selected = row == self.list.selected;
-            let bg = if selected {
-                pal().selected_bg
-            } else if hover_row == Some(row) {
-                // Much fainter than the selection: the pointer says "clickable",
-                // it does not say "this is what Enter will run".
-                pal().hover_bg
-            } else {
-                Color32::TRANSPARENT
-            };
-            let job = self.name_layout_job(sc);
-            // Category labels are derived from the default action's
-            // effect (there is no stored "kind" any more) — except in `@` mode,
-            // where the row is a file on disk and "应用" would be a lie.
-            let category = match item.item.default_action() {
-                _ if self.files.active => {
-                    let is_dir = self.files
-                        .hits
-                        .get(sc.idx)
-                        .map(|h| h.is_dir)
-                        .unwrap_or(false);
-                    file_category(is_dir).1
-                }
-                Some(a) => a.effect.label(),
-                None => "条目",
-            };
-            let desc = row_detail(&item.item);
-            // The complete path, for the rows whose detail line had to be elided
-            // (the user asked why the path was cut short, 2026-09-19).
-            let full_path = if self.files.active {
-                self.files.hits.get(sc.idx).map(|h| h.path.clone())
-            } else {
-                None
-            };
-            let repairing = self.repairing(&item.item.id);
-            let broken = item.item.health == Health::Broken;
-            // Ask for the icon of this row; the worker delivers it a frame or
-            // two later and a vector placeholder stands in until then.
-            // Clone the target first: `self.icons` is a mutable borrow while
-            // `item` holds an immutable one.
-            let icon_target = item.item.icon_target().map(str::to_string);
-            let icon = match icon_target {
-                Some(target) => self.icons.get(&target),
-                None => None,
-            };
-            let launches = launch_label(item.launches);
-            let frame = egui::Frame::new()
-                .fill(bg)
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(10, 7));
-            let inner = frame.show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    // The index, the way AltRun printed it in the first column.
-                    // `Ctrl/Alt + N` runs this row; `;` and `'` are the second and
-                    // third — so it is a *control label*, not decoration: 15 px and
-                    // one tier brighter than before, right-aligned so the digits
-                    // line up once `@` mode shows two-digit rows.
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(INDEX_COL_W, 20.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new(format!("{}", row + 1))
-                                    .size(INDEX_SIZE)
-                                    // The selected row's number goes amber: it is the
-                                    // row Enter will run, and the number is how you
-                                    // would have reached it by keyboard.
-                                    .color(if selected { pal().accent } else { pal().text_dim }),
-                            );
-                        },
-                    );
-                    paint_row_icon(ui, icon.as_ref(), category);
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        if broken || repairing {
-                            // The tag goes next to the name, where the eye
-                            // already is, and it is the reason the cleanup
-                            // button above exists.
+                for row in 0..self.list.results.len() {
+                    let sc = &self.list.results[row];
+                    // A field slice, not `self.row(..)`: a method call borrows all of
+                    // `self`, and this body needs `self.icons` mutably at the same time.
+                    // `get` + `continue`: this is the line that used to panic and take the
+                    // process with it when `results` and `file_rows` disagreed.
+                    let Some(item) = (if self.files.active {
+                        self.files.rows.get(sc.idx)
+                    } else {
+                        self.items.get(sc.idx)
+                    }) else {
+                        continue;
+                    };
+                    let selected = row == self.list.selected;
+                    let bg = if selected {
+                        pal().selected_bg
+                    } else if hover_row == Some(row) {
+                        // Much fainter than the selection: the pointer says "clickable",
+                        // it does not say "this is what Enter will run".
+                        pal().hover_bg
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let job = self.name_layout_job(sc);
+                    // Category labels are derived from the default action's
+                    // effect (there is no stored "kind" any more) — except in `@` mode,
+                    // where the row is a file on disk and "应用" would be a lie.
+                    let category = match item.item.default_action() {
+                        _ if self.files.active => {
+                            let is_dir = self
+                                .files
+                                .hits
+                                .get(sc.idx)
+                                .map(|h| h.is_dir)
+                                .unwrap_or(false);
+                            file_category(is_dir).1
+                        }
+                        Some(a) => a.effect.label(),
+                        None => "条目",
+                    };
+                    let desc = row_detail(&item.item);
+                    // The complete path, for the rows whose detail line had to be elided
+                    // (the user asked why the path was cut short, 2026-09-19).
+                    let full_path = if self.files.active {
+                        self.files.hits.get(sc.idx).map(|h| h.path.clone())
+                    } else {
+                        None
+                    };
+                    let repairing = self.repairing(&item.item.id);
+                    let broken = item.item.health == Health::Broken;
+                    // Ask for the icon of this row; the worker delivers it a frame or
+                    // two later and a vector placeholder stands in until then.
+                    // Clone the target first: `self.icons` is a mutable borrow while
+                    // `item` holds an immutable one.
+                    let icon_target = item.item.icon_target().map(str::to_string);
+                    let icon = match icon_target {
+                        Some(target) => self.icons.get(&target),
+                        None => None,
+                    };
+                    let launches = launch_label(item.launches);
+                    let frame = egui::Frame::new()
+                        .fill(bg)
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 7));
+                    let inner =
+                        frame.show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(job);
-                                ui.label(
-                                    RichText::new(if repairing { "正在修复…" } else { "失效" })
-                                        .size(11.0)
-                                        .color(if repairing { pal().accent } else { pal().danger }),
+                                // The index, the way AltRun printed it in the first column.
+                                // `Ctrl/Alt + N` runs this row; `;` and `'` are the second and
+                                // third — so it is a *control label*, not decoration: 15 px and
+                                // one tier brighter than before, right-aligned so the digits
+                                // line up once `@` mode shows two-digit rows.
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(INDEX_COL_W, 20.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}", row + 1))
+                                                .size(INDEX_SIZE)
+                                                // The selected row's number goes amber: it is the
+                                                // row Enter will run, and the number is how you
+                                                // would have reached it by keyboard.
+                                                .color(if selected {
+                                                    pal().accent
+                                                } else {
+                                                    pal().text_dim
+                                                }),
+                                        );
+                                    },
+                                );
+                                paint_row_icon(ui, icon.as_ref(), category);
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    if broken || repairing {
+                                        // The tag goes next to the name, where the eye
+                                        // already is, and it is the reason the cleanup
+                                        // button above exists.
+                                        ui.horizontal(|ui| {
+                                            ui.label(job);
+                                            ui.label(
+                                                RichText::new(if repairing {
+                                                    "正在修复…"
+                                                } else {
+                                                    "失效"
+                                                })
+                                                .size(11.0)
+                                                .color(if repairing {
+                                                    pal().accent
+                                                } else {
+                                                    pal().danger
+                                                }),
+                                            );
+                                        });
+                                    } else {
+                                        ui.label(job);
+                                    }
+                                    // Items that need a typed argument are marked with `*`:
+                                    // AltRun's own convention for "this one asks for input",
+                                    // and here it warns that Enter will open the parameter
+                                    // prompt instead of running straight away.
+                                    let needs_input = if item.item.wants_input() {
+                                        "  ·  需要输入 *"
+                                    } else {
+                                        ""
+                                    };
+                                    let detail = ui.label(
+                                        RichText::new(format!(
+                                            "{}  ·  {}{}",
+                                            category, desc, needs_input
+                                        ))
+                                        .size(12.0)
+                                        .color(pal().text_dim),
+                                    );
+                                    // A long path is elided to keep one line per row; hovering
+                                    // gives the whole thing back.
+                                    if let Some(path) = &full_path
+                                        && desc != *path
+                                    {
+                                        detail.on_hover_text(path);
+                                    }
+                                });
+                                // Launch counter, flush right — this is what fills the wide
+                                // empty side of the row.
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        match &launches {
+                                            Some(text) => {
+                                                ui.label(
+                                                    RichText::new(text)
+                                                        .size(11.0)
+                                                        .color(pal().text_dim),
+                                                );
+                                            }
+                                            None => {
+                                                // Never launched: say so quietly rather than
+                                                // leaving the column looking broken.
+                                                ui.label(
+                                                    RichText::new("未启动")
+                                                        .size(11.0)
+                                                        .color(pal().text_faint),
+                                                );
+                                            }
+                                        }
+                                    },
                                 );
                             });
-                        } else {
-                            ui.label(job);
-                        }
-                        // Items that need a typed argument are marked with `*`:
-                        // AltRun's own convention for "this one asks for input",
-                        // and here it warns that Enter will open the parameter
-                        // prompt instead of running straight away.
-                        let needs_input = if item.item.wants_input() { "  ·  需要输入 *" } else { "" };
-                        let detail = ui.label(
-                            RichText::new(format!("{}  ·  {}{}", category, desc, needs_input))
-                                .size(12.0)
-                                .color(pal().text_dim),
+                        });
+                    let rect = inner.response.rect;
+                    // The selection is a quiet wash plus a short accent bar on the left —
+                    // one glance at the bar says which row Enter will run, which a
+                    // slightly-lighter rectangle never did.
+                    if selected {
+                        let bar = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 1.0, rect.top() + 8.0),
+                            egui::vec2(3.0, rect.height() - 16.0),
                         );
-                        // A long path is elided to keep one line per row; hovering
-                        // gives the whole thing back.
-                        if let Some(path) = &full_path
-                            && desc != *path
+                        ui.painter()
+                            .rect_filled(bar, egui::CornerRadius::same(2), pal().accent);
+                    }
+                    // A hair of air between rows: they used to butt right up against
+                    // each other, which read as a table rather than a list.
+                    ui.add_space(2.0);
+                    // `click_and_drag`: a click still selects, a drag moves the window —
+                    // the list is the biggest piece of the card, and AltRun let you drag
+                    // by its list background too. egui only calls it a drag past its own
+                    // threshold, so selection and the double click are unaffected.
+                    let resp = ui.interact(rect, ui.id().with(row), egui::Sense::click_and_drag());
+                    // **Hover does not select.** AltRun's list had no mouse-move handler
+                    // at all: the selection moved only with the keyboard, a left click, or
+                    // a right click (which fakes a left one first). Selecting on hover
+                    // meant a mouse resting anywhere over the list stole the selection
+                    // back after every ↑↓ — the arrow keys looked broken (reported
+                    // 2026-09-19). A faint tint is left as the click affordance.
+                    if resp.hovered() {
+                        hovered_next = Some(row);
+                    }
+                    if resp.drag_started() {
+                        drag_now = true;
+                    }
+                    // Keep the selection on screen when ↑↓/Tab/digits move it.
+                    if selected && scroll_selected {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    // AltRun's list semantics (docs/AltRun交互规格.md §1): a single
+                    // click only *selects*, and a double click (or the middle button)
+                    // runs it. Clicking to run was a mis-click waiting to happen once
+                    // the list grew past a hundred entries.
+                    if resp.clicked() {
+                        clicked = Some(row);
+                    }
+                    if resp.double_clicked() || resp.clicked_by(egui::PointerButton::Middle) {
+                        run_now = Some(row);
+                    }
+                    // AltRun's list had a right-click menu (添加 / 编辑 / 删除 /
+                    // 打开所在目录). Add stays on Insert and the tray; the rest are here,
+                    // from the one shared definition (`row_menu_ui`) so this list and the
+                    // manager's can never drift apart.
+                    let has_command = self.row_command(sc.idx).is_some();
+                    let path = self.row_existing_path(sc.idx);
+                    resp.context_menu(|ui| {
+                        if let Some(action) =
+                            row_menu_ui(ui, RowKind::Result, has_command, path.is_some())
                         {
-                            detail.on_hover_text(path);
+                            menu_action = Some((row, action, path.clone()));
                         }
                     });
-                    // Launch counter, flush right — this is what fills the wide
-                    // empty side of the row.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        match &launches {
-                            Some(text) => {
-                                ui.label(RichText::new(text).size(11.0).color(pal().text_dim));
-                            }
-                            None => {
-                                // Never launched: say so quietly rather than
-                                // leaving the column looking broken.
-                                ui.label(
-                                    RichText::new("未启动").size(11.0).color(pal().text_faint),
-                                );
-                            }
-                        }
-                    });
-                });
-            });
-            let rect = inner.response.rect;
-            // The selection is a quiet wash plus a short accent bar on the left —
-            // one glance at the bar says which row Enter will run, which a
-            // slightly-lighter rectangle never did.
-            if selected {
-                let bar = egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 1.0, rect.top() + 8.0),
-                    egui::vec2(3.0, rect.height() - 16.0),
-                );
-                ui.painter()
-                    .rect_filled(bar, egui::CornerRadius::same(2), pal().accent);
-            }
-            // A hair of air between rows: they used to butt right up against
-            // each other, which read as a table rather than a list.
-            ui.add_space(2.0);
-            // `click_and_drag`: a click still selects, a drag moves the window —
-            // the list is the biggest piece of the card, and AltRun let you drag
-            // by its list background too. egui only calls it a drag past its own
-            // threshold, so selection and the double click are unaffected.
-            let resp = ui.interact(rect, ui.id().with(row), egui::Sense::click_and_drag());
-            // **Hover does not select.** AltRun's list had no mouse-move handler
-            // at all: the selection moved only with the keyboard, a left click, or
-            // a right click (which fakes a left one first). Selecting on hover
-            // meant a mouse resting anywhere over the list stole the selection
-            // back after every ↑↓ — the arrow keys looked broken (reported
-            // 2026-09-19). A faint tint is left as the click affordance.
-            if resp.hovered() {
-                hovered_next = Some(row);
-            }
-            if resp.drag_started() {
-                drag_now = true;
-            }
-            // Keep the selection on screen when ↑↓/Tab/digits move it.
-            if selected && scroll_selected {
-                resp.scroll_to_me(Some(egui::Align::Center));
-            }
-            // AltRun's list semantics (docs/AltRun交互规格.md §1): a single
-            // click only *selects*, and a double click (or the middle button)
-            // runs it. Clicking to run was a mis-click waiting to happen once
-            // the list grew past a hundred entries.
-            if resp.clicked() {
-                clicked = Some(row);
-            }
-            if resp.double_clicked() || resp.clicked_by(egui::PointerButton::Middle) {
-                run_now = Some(row);
-            }
-            // AltRun's list had a right-click menu (添加 / 编辑 / 删除 /
-            // 打开所在目录). Add stays on Insert and the tray; the rest are here,
-            // from the one shared definition (`row_menu_ui`) so this list and the
-            // manager's can never drift apart.
-            let has_command = self.row_command(sc.idx).is_some();
-            let path = self.row_existing_path(sc.idx);
-            resp.context_menu(|ui| {
-                if let Some(action) = row_menu_ui(ui, RowKind::Result, has_command, path.is_some()) {
-                    menu_action = Some((row, action, path.clone()));
                 }
             });
-        }
-        });
         self.check_status_overlap(status_rect, list_area.inner_rect);
         self.list.hover_row = hovered_next;
         if drag_now && let Some(hwnd) = main_hwnd() {
@@ -499,8 +544,14 @@ impl MxRunApp {
         let repairing = selected.is_some_and(|i| self.repairing(&i.id));
         let confirm = selected.is_some_and(|i| self.list.pending_delete.as_ref() == Some(&i.id));
         let scanning = self.discovery_pending == Some(true)
-            || self.discovery.try_lock().is_ok_and(|g| g.running && g.forced);
-        let note = self.refresh_note.as_ref().filter(|(until, _)| *until > std::time::Instant::now());
+            || self
+                .discovery
+                .try_lock()
+                .is_ok_and(|g| g.running && g.forced);
+        let note = self
+            .refresh_note
+            .as_ref()
+            .filter(|(until, _)| *until > std::time::Instant::now());
         let status = if repairing {
             "正在查找新的启动路径…".to_owned()
         } else if confirm && broken {
@@ -543,11 +594,7 @@ impl MxRunApp {
         // eats the press there, which made the status strip the one dead spot on
         // the card (measured: a drag at its top edge did nothing). Lay a drag
         // area on top of it — later widgets win — so the whole card drags.
-        let drag = ui.interact(
-            rect,
-            ui.id().with("status-drag"),
-            egui::Sense::drag(),
-        );
+        let drag = ui.interact(rect, ui.id().with("status-drag"), egui::Sense::drag());
         if drag.drag_started()
             && let Some(hwnd) = main_hwnd()
         {
@@ -594,11 +641,7 @@ impl MxRunApp {
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(&toast.title).size(19.0).color(green));
             ui.add_space(10.0);
-            ui.label(
-                RichText::new(&toast.body)
-                    .size(13.0)
-                    .color(pal().text_dim),
-            );
+            ui.label(RichText::new(&toast.body).size(13.0).color(pal().text_dim));
         });
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.label(

@@ -70,20 +70,28 @@ fn qq_digit_uses_the_previous_order_and_respects_a_new_match() {
     let previous = rank_all(&rows, "qq", MAX_ROWS);
     assert_eq!(previous[0].0, "QQ");
     assert_eq!(previous[1].0, "QQ音乐");
-    assert_eq!(digit_verdict("qq2", "qq", previous.len(), 0, false), DigitVerdict::Run(1));
-    assert_ne!(digit_verdict("qq2", "qq", previous.len(), 1, false), DigitVerdict::Run(1));
+    assert_eq!(
+        digit_verdict("qq2", "qq", previous.len(), 0, false),
+        DigitVerdict::Run(1)
+    );
+    assert_ne!(
+        digit_verdict("qq2", "qq", previous.len(), 1, false),
+        DigitVerdict::Run(1)
+    );
 }
 
 #[test]
 #[ignore = "manual search timing on deterministic synthetic data"]
 fn search_timing() {
     let seed = seed_items().into_iter().next().unwrap();
-    let rows: Vec<_> = (0..1000).map(|i| {
-        let mut item = seed.clone();
-        item.title = format!("应用 {i} - Tool {i}");
-        item.keywords = vec![format!("app{i}")];
-        index_for(item)
-    }).collect();
+    let rows: Vec<_> = (0..1000)
+        .map(|i| {
+            let mut item = seed.clone();
+            item.title = format!("应用 {i} - Tool {i}");
+            item.keywords = vec![format!("app{i}")];
+            index_for(item)
+        })
+        .collect();
     let mut samples = Vec::new();
     for _ in 0..11 {
         let started = std::time::Instant::now();
@@ -127,10 +135,12 @@ fn diag_ranking() {
     let queries: Vec<String> = std::env::var("MXRUN_DIAG_QUERIES")
         .map(|s| s.split(',').map(|q| q.trim().to_string()).collect())
         .unwrap_or_else(|_| {
-            ["c", "a", "e", "s", "ch", "chr", "ch", "计算", "jsj", "py", "st", "se"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
+            [
+                "c", "a", "e", "s", "ch", "chr", "ch", "计算", "jsj", "py", "st", "se",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
         });
     println!("\n=== {} items ===", items.len());
     // `MXRUN_DIAG_DUPES=1` answers a different question: which items share a
@@ -230,7 +240,10 @@ fn token_start_rule() {
     assert!(!is_token_start(hay, "chr"));
     assert!(is_token_start(hay, "map"), "prefix of a later word");
     assert!(is_token_start(hay, "系统"), "a CJK title is one word");
-    assert!(!is_token_start(hay, "ar"), "inside a word is not a word start");
+    assert!(
+        !is_token_start(hay, "ar"),
+        "inside a word is not a word start"
+    );
     assert!(!is_token_start(hay, "racter"));
     assert!(!is_token_start(hay, ""), "an empty query matches nothing");
     // Pinyin syllables are separate tokens, so initials keep working:
@@ -253,8 +266,12 @@ fn shift_digits_are_text_not_commands() {
     assert!(!modifier_is_clean_digit_command(&Modifiers::NONE));
     // Shift+2 / Shift+3 / Shift+1 produce `@`, `#`, `!`: text, never a row.
     assert!(!modifier_is_clean_digit_command(&Modifiers::SHIFT));
-    assert!(!modifier_is_clean_digit_command(&(Modifiers::CTRL | Modifiers::SHIFT)));
-    assert!(!modifier_is_clean_digit_command(&(Modifiers::ALT | Modifiers::SHIFT)));
+    assert!(!modifier_is_clean_digit_command(
+        &(Modifiers::CTRL | Modifiers::SHIFT)
+    ));
+    assert!(!modifier_is_clean_digit_command(
+        &(Modifiers::ALT | Modifiers::SHIFT)
+    ));
     assert!(!modifier_is_clean_digit_command(&Modifiers::COMMAND));
     // The two AltRun-intended forms still count.
     assert!(modifier_is_clean_digit_command(&Modifiers::CTRL));
@@ -283,7 +300,10 @@ fn file_rows_and_scores_stay_in_step() {
     let (rows, scores) = file_rows_for(&wide, &opened);
     assert_eq!(rows.len(), 40);
     assert_eq!(scores.len(), rows.len(), "one score per row");
-    assert!(scores.iter().all(|sc| sc.idx < rows.len()), "indices in range");
+    assert!(
+        scores.iter().all(|sc| sc.idx < rows.len()),
+        "indices in range"
+    );
 
     // …followed by a narrow one: every index must point into the *new* rows.
     let narrow: Vec<filesearch::FileHit> = (0..7).map(|i| hit(&format!("b{i}.txt"))).collect();
@@ -299,7 +319,10 @@ fn file_rows_and_scores_stay_in_step() {
         );
     }
     // The row content follows the hits, and the open-count is carried in.
-    assert!(rows[0].item.title.starts_with('b'), "new hits, not old ones");
+    assert!(
+        rows[0].item.title.starts_with('b'),
+        "new hits, not old ones"
+    );
 
     let mut opened = std::collections::HashMap::new();
     opened.insert(r"D:\files\b3.txt".to_string(), 5u32);
@@ -373,20 +396,28 @@ fn path_detail_keeps_both_ends() {
     // Short enough: shown complete, no elision at all.
     assert_eq!(folder_of(r"D:\a\report.md"), r"D:\a");
     let medium = r"D:\work\MxRun\src\main.rs";
-    assert_eq!(folder_of(medium), r"D:\work\MxRun\src", "complete path kept");
+    assert_eq!(
+        folder_of(medium),
+        r"D:\work\MxRun\src",
+        "complete path kept"
+    );
 
     // Past the budget: the drive *and* the immediate parent both survive, the
     // middle is what gets dropped. (The first version kept only the last three
     // parts, which is what the user noticed: "why is the path incomplete?",
     // 2026-09-19.)
-    let edge = r"R:\roaming\AppData\Local\Google\Chrome\User Data\Default\Network\Persistent\Cookies.db";
+    let edge =
+        r"R:\roaming\AppData\Local\Google\Chrome\User Data\Default\Network\Persistent\Cookies.db";
     let shown = folder_of(edge);
     assert!(shown.starts_with(r"R:\"), "the drive stays: {shown}");
     assert!(
         shown.ends_with(r"Network\Persistent"),
         "the parent stays: {shown}"
     );
-    assert!(shown.contains('…'), "the middle is what got dropped: {shown}");
+    assert!(
+        shown.contains('…'),
+        "the middle is what got dropped: {shown}"
+    );
     assert!(
         shown.chars().count() <= PATH_DETAIL_CHARS,
         "and it still fits one line: {shown}"
@@ -459,8 +490,12 @@ fn health_check_rules() {
             Health::Ok,
             "an unquoted path with spaces must not be cut at the first space"
         );
-        assert!(head_token_resolves(&format!("{python} -m frontends.tui_v3")));
-        assert!(!head_token_resolves(r"C:\Program Files\NoSuchThing\x.exe -m y"));
+        assert!(head_token_resolves(&format!(
+            "{python} -m frontends.tui_v3"
+        )));
+        assert!(!head_token_resolves(
+            r"C:\Program Files\NoSuchThing\x.exe -m y"
+        ));
     }
     assert_eq!(
         health_of(&mk(Effect::Run {
@@ -571,7 +606,10 @@ fn exact_keyword_beats_fuzzy_title() {
     };
     let idx = vec![index_for(steam), index_for(other)];
     let ranked = score(&idx, "stea");
-    assert_eq!(ranked[0].0, "Steam 客户端", "keyword match must win: {ranked:?}");
+    assert_eq!(
+        ranked[0].0, "Steam 客户端",
+        "keyword match must win: {ranked:?}"
+    );
     assert!(ranked[0].1 > 1000.0, "bonus applied: {ranked:?}");
 }
 
@@ -602,7 +640,11 @@ fn keyword_tiers_rank_in_order() {
             ..Default::default()
         })
     };
-    let idx = vec![mk("1", "包含的", "xxabxx"), mk("2", "前缀的", "abxx"), mk("3", "精确的", "ab")];
+    let idx = vec![
+        mk("1", "包含的", "xxabxx"),
+        mk("2", "前缀的", "abxx"),
+        mk("3", "精确的", "ab"),
+    ];
     let ranked = score(&idx, "ab");
     let titles: Vec<&str> = ranked.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(titles, vec!["精确的", "前缀的", "包含的"], "got {ranked:?}");
@@ -610,7 +652,8 @@ fn keyword_tiers_rank_in_order() {
 
 /// The demo items must be findable by the keyword a user would type.
 #[test]
-fn seed_items_are_searchable_by_keyword() {        let idx: Vec<Indexed> = seed_items().into_iter().map(index_for).collect();
+fn seed_items_are_searchable_by_keyword() {
+    let idx: Vec<Indexed> = seed_items().into_iter().map(index_for).collect();
     for (query, expected) in [("calc", "计算器"), ("notepad", "记事本"), ("bing", "Bing")] {
         let ranked = score(&idx, query);
         assert_eq!(ranked[0].0, expected, "query {query} -> {ranked:?}");
@@ -665,7 +708,9 @@ fn prompt_with(entries: &[(&str, u32)], run_line: bool) -> Prompt {
     };
     let mut action = item.default_action().cloned().unwrap();
     if run_line {
-        action.effect = Effect::Builtin { verb: BuiltinVerb::RunInput };
+        action.effect = Effect::Builtin {
+            verb: BuiltinVerb::RunInput,
+        };
     }
     Prompt::new(item, action, history(entries))
 }
@@ -673,7 +718,11 @@ fn prompt_with(entries: &[(&str, u32)], run_line: bool) -> Prompt {
 #[test]
 fn history_filter_is_case_insensitive_and_keeps_order() {
     let h = history(&[("Rust 教程", 3), ("egui notes", 2), ("rust weekly", 1)]);
-    assert_eq!(filter_history(&h, ""), vec![0, 1, 2], "empty query: all of it");
+    assert_eq!(
+        filter_history(&h, ""),
+        vec![0, 1, 2],
+        "empty query: all of it"
+    );
     assert_eq!(filter_history(&h, "  "), vec![0, 1, 2], "blank query too");
     assert_eq!(filter_history(&h, "rust"), vec![0, 2], "order = use count");
     assert_eq!(filter_history(&h, "RUST"), vec![0, 2], "case-insensitive");
@@ -757,7 +806,10 @@ fn add_card_edits_an_existing_item() {
         // on the card, the rest must survive (the confirm path keeps them).
         keywords: vec!["gh".into(), "github".into()],
         actions: vec![Action::run(r"C:\Tools\gh.exe --fast")],
-        source: store::Source { provider: "manual".into(), external_id: "c:\\tools\\gh.exe".into() },
+        source: store::Source {
+            provider: "manual".into(),
+            external_id: "c:\\tools\\gh.exe".into(),
+        },
         ..Default::default()
     };
     let form = AddForm::from_item(item.clone()).expect("a command line is editable");
@@ -777,7 +829,12 @@ fn add_card_refuses_builtin_effects() {
     let item = Item {
         id: "x".into(),
         title: "显示桌面".into(),
-        actions: vec![Action { label: "默认".into(), effect: Effect::Builtin { verb: BuiltinVerb::MinimizeAll } }],
+        actions: vec![Action {
+            label: "默认".into(),
+            effect: Effect::Builtin {
+                verb: BuiltinVerb::MinimizeAll,
+            },
+        }],
         ..Default::default()
     };
     assert!(AddForm::from_item(item).is_none());
@@ -801,7 +858,11 @@ fn blank_card_seeds_the_query() {
 #[test]
 fn bare_digits_stay_search_text() {
     for key in [Key::Num1, Key::Num7, Key::Num0] {
-        assert_eq!(digit_row(key, false, false), None, "{key:?} must be typeable");
+        assert_eq!(
+            digit_row(key, false, false),
+            None,
+            "{key:?} must be typeable"
+        );
     }
     // …and with a modifier they pick a row, 1-based on screen, 0-based here.
     assert_eq!(digit_row(Key::Num1, true, false), Some(0));
@@ -817,7 +878,11 @@ fn bare_digits_stay_search_text() {
 /// …except with an empty box, where a bare digit runs the row it names.
 #[test]
 fn bare_digits_run_a_row_only_on_an_empty_box() {
-    assert_eq!(bare_digit_row(Key::Num3, true), Some(2), "empty box: run row 3");
+    assert_eq!(
+        bare_digit_row(Key::Num3, true),
+        Some(2),
+        "empty box: run row 3"
+    );
     assert_eq!(bare_digit_row(Key::Num1, true), Some(0));
     assert_eq!(bare_digit_row(Key::Num0, true), Some(9));
     // The moment there is text in the box, digits belong to the query.
@@ -900,7 +965,10 @@ fn calculator_prefix() {
     assert!(is_calc_mode("=1+2"));
     assert!(is_calc_mode("  = 1 + 2"), "leading space is forgiven");
     assert!(!is_calc_mode("1+2"), "no prefix, no calculator");
-    assert!(is_calc_mode("=x"), "still the calculator, just a bad expression");
+    assert!(
+        is_calc_mode("=x"),
+        "still the calculator, just a bad expression"
+    );
     assert!(!is_calc_mode(""));
 
     assert_eq!(calc_expression("=1+2"), "1+2");
@@ -956,7 +1024,10 @@ fn recent_list_window() {
     let now = 1_800_000_000u64;
     assert!(is_recent(now, now), "just launched");
     assert!(is_recent(now - RECENT_WINDOW_SECS, now), "at the edge");
-    assert!(!is_recent(now - RECENT_WINDOW_SECS - 1, now), "one second too old");
+    assert!(
+        !is_recent(now - RECENT_WINDOW_SECS - 1, now),
+        "one second too old"
+    );
     assert!(!is_recent(0, now), "never launched is not recent");
     // A clock that jumped backwards (NTP, DST, a manual fix) must not hide
     // what was just used: a "future" timestamp stays recent.

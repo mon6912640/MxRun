@@ -1,4 +1,13 @@
-use super::*;
+use crate::input::{
+    DigitVerdict, ListSnapshot, Prefix, calc_expression, digit_verdict, eval_calc, is_calc_mode,
+    is_file_mode, split_selector,
+};
+use crate::search::{
+    Indexed, MIN_FUZZY_CHARS, Scored, apply_score_gate, index_items, is_recent, rank_item,
+};
+use crate::{
+    CaseMatching, MAX_ROWS, MxRunApp, Normalization, Pattern, egui, frecency_bonus, log_line,
+};
 
 impl MxRunApp {
     /// The row source for the current mode.
@@ -82,9 +91,11 @@ impl MxRunApp {
         let prev = self.list.prev_list.clone();
         let same_as_prev = !prev.ids.is_empty()
             && prev.ids.len() == self.list.results.len()
-            && prev.ids.iter().zip(&self.list.results).all(|(id, sc)| {
-                self.items.get(sc.idx).is_some_and(|it| &it.item.id == id)
-            });
+            && prev
+                .ids
+                .iter()
+                .zip(&self.list.results)
+                .all(|(id, sc)| self.items.get(sc.idx).is_some_and(|it| &it.item.id == id));
         let verdict = digit_verdict(
             &self.list.input,
             &prev.input,
@@ -118,7 +129,13 @@ impl MxRunApp {
             DigitVerdict::NotADigit | DigitVerdict::NotAnAppend => {}
             other => {
                 // Only worth a line when a digit was actually involved.
-                if self.list.input.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+                if self
+                    .list
+                    .input
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_digit())
+                {
                     log_line(&format!(
                         "digit: {:?} -> keep input ({}; prev={:?} {} rows, now {} rows)",
                         self.list.input,
@@ -135,7 +152,8 @@ impl MxRunApp {
 
     /// Remember the list on screen, for the next keystroke's trailing digit.
     pub(super) fn snapshot_list(&mut self) {
-        let ids = self.list
+        let ids = self
+            .list
             .results
             .iter()
             .filter_map(|sc| self.items.get(sc.idx).map(|it| it.item.id.clone()))
@@ -152,7 +170,11 @@ impl MxRunApp {
     /// the text before `#` as the query.
     pub(super) fn run_selector(&mut self, row: usize, ctx: &egui::Context) {
         if row >= self.list.results.len() {
-            self.status = format!("没有第 {} 项（当前 {} 项）", row + 1, self.list.results.len());
+            self.status = format!(
+                "没有第 {} 项（当前 {} 项）",
+                row + 1,
+                self.list.results.len()
+            );
             log_line(&format!(
                 "selector: {:?} -> no row {}",
                 self.list.input,
@@ -197,7 +219,8 @@ impl MxRunApp {
 
     /// Ask the icon worker for the icons of whatever the list currently shows.
     pub(super) fn prefetch_visible_icons(&mut self) {
-        let targets: Vec<String> = self.list
+        let targets: Vec<String> = self
+            .list
             .results
             .iter()
             .filter_map(|sc| self.row(sc.idx).item.icon_target().map(str::to_string))
@@ -217,7 +240,8 @@ impl MxRunApp {
         // search, no digit rules, nothing that could hijack the expression.
         self.calc_mode = !self.manager.active && is_calc_mode(&self.list.input);
         // `@report`: rows come from Everything, not from the item list.
-        self.files.active = !self.calc_mode && !self.manager.active && is_file_mode(&self.list.input);
+        self.files.active =
+            !self.calc_mode && !self.manager.active && is_file_mode(&self.list.input);
         if self.files.active {
             self.refresh_file_rows();
             return;
@@ -360,6 +384,9 @@ impl MxRunApp {
         if !manage {
             self.list.results.truncate(MAX_ROWS);
         }
-        self.list.selected = self.list.selected.min(self.list.results.len().saturating_sub(1));
+        self.list.selected = self
+            .list
+            .selected
+            .min(self.list.results.len().saturating_sub(1));
     }
 }

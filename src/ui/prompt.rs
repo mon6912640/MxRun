@@ -1,4 +1,10 @@
-use crate::*;
+use crate::ui::forms::Prompt;
+use crate::ui::rows::truncate_chars;
+use crate::ui::theme::pal;
+use crate::{
+    Action, Color32, FontId, Item, Key, MAX_ROWS, MxRunApp, PARAM_HISTORY_LIMIT, RichText, egui,
+    log_line,
+};
 
 impl MxRunApp {
     /// Open the parameter prompt for an item (`NeedsInput` came back from the
@@ -125,7 +131,11 @@ impl MxRunApp {
                 });
             let edit = egui::TextEdit::singleline(&mut prompt.text)
                 .font(FontId::proportional(20.0))
-                .hint_text(if prompt.run_line { "输入要运行的命令…" } else { "输入参数…" })
+                .hint_text(if prompt.run_line {
+                    "输入要运行的命令…"
+                } else {
+                    "输入参数…"
+                })
                 .desired_width(f32::INFINITY)
                 .frame(egui::Frame::default());
             let resp = ui.add(edit);
@@ -214,7 +224,10 @@ impl MxRunApp {
 
         // --- hint line (this is the status bar while a prompt is open) ---
         let hint = if prompt.cursor.is_some() {
-            format!("回车执行「{}」 · Esc 返回", truncate_chars(&prompt.value(), 40))
+            format!(
+                "回车执行「{}」 · Esc 返回",
+                truncate_chars(&prompt.value(), 40)
+            )
         } else if prompt.history.is_empty() {
             "回车执行 · Esc 返回".to_string()
         } else {

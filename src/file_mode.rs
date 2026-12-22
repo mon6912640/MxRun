@@ -1,4 +1,12 @@
-use crate::*;
+use crate::input::Prefix;
+use crate::search::{Indexed, Scored};
+use crate::ui::forms::AddForm;
+use crate::ui::rows::truncate_chars;
+use crate::window::hide_window;
+use crate::{
+    Action, ArgSpec, Duration, Health, Item, LaunchMode, MxRunApp, Source, egui, exec, filesearch,
+    log_line,
+};
 
 /// A path that fits one line: complete while it can be, elided in the **middle**
 /// when it cannot.
@@ -51,7 +59,11 @@ pub(crate) const PATH_DETAIL_CHARS: usize = 72;
 /// Short label for a file row: AltRun's command categories ("应用") say nothing
 /// about a `.dll` or a `.sqlite` — those are just files.
 pub(crate) fn file_category(is_dir: bool) -> (&'static str, &'static str) {
-    if is_dir { ("📁", "文件夹") } else { ("📄", "文件") }
+    if is_dir {
+        ("📁", "文件夹")
+    } else {
+        ("📄", "文件")
+    }
 }
 
 /// The folder a file lives in, ready for a row's detail line.
@@ -232,7 +244,8 @@ impl MxRunApp {
             // (2026-11-02). Only the dash changed the query, which is what
             // finally armed a search.
             self.files.answered.clear();
-            let mut recent: Vec<(String, u32, u64)> = self.files
+            let mut recent: Vec<(String, u32, u64)> = self
+                .files
                 .opened
                 .iter()
                 .map(|(path, count)| (path.clone(), *count, 0u64))
@@ -248,7 +261,10 @@ impl MxRunApp {
                 })
                 .collect();
             let status = if self.files.hits.is_empty() {
-                format!("文件搜索 · 输入关键字开始搜索（{} 索引）", self.file_index_name())
+                format!(
+                    "文件搜索 · 输入关键字开始搜索（{} 索引）",
+                    self.file_index_name()
+                )
             } else {
                 format!("文件搜索 · 最近打开过的 {} 个文件", self.files.hits.len())
             };
@@ -297,11 +313,21 @@ impl MxRunApp {
         if self.files.answered == query {
             return if self.files.hits.is_empty() {
                 format!("没有匹配的文件（{} 索引里没找到）", self.file_index_name())
-            } else if self.files.engine == Some(filesearch::Engine::Ae) && self.search_tools.es.is_some() {
+            } else if self.files.engine == Some(filesearch::Engine::Ae)
+                && self.search_tools.es.is_some()
+            {
                 // es.exe is there but failed: say who stood in for it.
-                format!("{} 个结果 · es.exe 不可用，来自 ae.exe · {}", self.files.hits.len(), Prefix::Files.hint())
+                format!(
+                    "{} 个结果 · es.exe 不可用，来自 ae.exe · {}",
+                    self.files.hits.len(),
+                    Prefix::Files.hint()
+                )
             } else {
-                format!("{} 个结果 · {}", self.files.hits.len(), Prefix::Files.hint())
+                format!(
+                    "{} 个结果 · {}",
+                    self.files.hits.len(),
+                    Prefix::Files.hint()
+                )
             };
         }
         format!("文件搜索「{query}」· 搜索中…")
@@ -332,7 +358,10 @@ impl MxRunApp {
         let (rows, scores) = file_rows_for(&self.files.hits, &self.files.opened);
         self.files.rows = rows;
         self.list.results = scores;
-        self.list.selected = self.list.selected.min(self.list.results.len().saturating_sub(1));
+        self.list.selected = self
+            .list
+            .selected
+            .min(self.list.results.len().saturating_sub(1));
     }
 
     /// Fire the debounced query and pick up finished answers. Called once per
@@ -404,7 +433,8 @@ impl MxRunApp {
         let q = query.clone();
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
-            let result = filesearch::search(&tools, &q, FILE_ROWS, &exclusions, exclusions_on, &opened);
+            let result =
+                filesearch::search(&tools, &q, FILE_ROWS, &exclusions, exclusions_on, &opened);
             // Timing matters for this feature: a query that takes seconds is what
             // makes keystrokes land "while a search is in flight" (2026-10-13).
             log_line(&format!(
@@ -420,10 +450,19 @@ impl MxRunApp {
         self.files.job = Some(rx);
     }
 
-    pub(crate) fn apply_file_result(&mut self, query: String, result: Result<(Vec<filesearch::FileHit>, filesearch::Engine), String>) {
+    pub(crate) fn apply_file_result(
+        &mut self,
+        query: String,
+        result: Result<(Vec<filesearch::FileHit>, filesearch::Engine), String>,
+    ) {
         match result {
             Ok((hits, engine)) => {
-                log_line(&format!("files: {:?} -> {} hits ({})", query, hits.len(), engine.exe_name()));
+                log_line(&format!(
+                    "files: {:?} -> {} hits ({})",
+                    query,
+                    hits.len(),
+                    engine.exe_name()
+                ));
                 self.files.error = None;
                 self.files.engine = Some(engine);
                 self.files.hits = hits;
@@ -447,7 +486,8 @@ impl MxRunApp {
     /// `Ctrl+C` in `@` mode: the file's full path (what you paste into another
     /// program, and the only sensible thing to copy from a file row).
     pub(crate) fn copy_file_path(&mut self) {
-        let Some(hit) = self.list
+        let Some(hit) = self
+            .list
             .results
             .get(self.list.selected)
             .and_then(|sc| self.files.hits.get(sc.idx))

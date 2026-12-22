@@ -1,4 +1,12 @@
-use crate::*;
+use crate::health::{head_token_resolves, health_of};
+use crate::input::Prefix;
+use crate::search::SourceFilter;
+use crate::ui::rows::{
+    MenuAction, RowKind, deleted_when, launch_label, row_detail, row_menu_ui, truncate_chars,
+};
+use crate::ui::theme::pal;
+use crate::window::{drag_window, main_hwnd};
+use crate::{Color32, Effect, FontId, Health, Item, Key, MxRunApp, RichText, egui, exec, log_line};
 
 impl MxRunApp {
     /// Re-check every item's target and remember what changed.
@@ -13,28 +21,28 @@ impl MxRunApp {
         let mut examples: Vec<String> = Vec::new();
         for indexed in self.items.iter_mut() {
             let health = health_of(&indexed.item);
-        if health == Health::Broken {
-            // Say *why*, not just "broken": diagnosing this by reading the code
-            // again is exactly what went wrong on 2026-10-13, when an unquoted
-            // path with spaces was reported as 失效 while the same task started
-            // fine from a console.
-            log_line(&format!(
-                "health: 失效判定 {} -> {:?}（首段能否解析={}）",
-                indexed.item.title,
-                indexed.item.default_action().map(|a| &a.effect),
-                indexed
-                    .item
-                    .default_action()
-                    .map(|a| match &a.effect {
-                        Effect::Open { target } | Effect::Reveal { path: target } => {
-                            head_token_resolves(&exec::expand_env(target))
-                        }
-                        Effect::Run { line } => head_token_resolves(&exec::expand_env(line)),
-                        _ => true,
-                    })
-                    .unwrap_or(true)
-            ));
-        }
+            if health == Health::Broken {
+                // Say *why*, not just "broken": diagnosing this by reading the code
+                // again is exactly what went wrong on 2026-10-13, when an unquoted
+                // path with spaces was reported as 失效 while the same task started
+                // fine from a console.
+                log_line(&format!(
+                    "health: 失效判定 {} -> {:?}（首段能否解析={}）",
+                    indexed.item.title,
+                    indexed.item.default_action().map(|a| &a.effect),
+                    indexed
+                        .item
+                        .default_action()
+                        .map(|a| match &a.effect {
+                            Effect::Open { target } | Effect::Reveal { path: target } => {
+                                head_token_resolves(&exec::expand_env(target))
+                            }
+                            Effect::Run { line } => head_token_resolves(&exec::expand_env(line)),
+                            _ => true,
+                        })
+                        .unwrap_or(true)
+                ));
+            }
             if health == Health::Broken {
                 broken += 1;
                 if examples.len() < 5 {
@@ -200,9 +208,12 @@ impl MxRunApp {
         }
         ui.add_space(4.0);
         ui.label(
-            RichText::new(format!("{} 条已删除 · 点「恢复」撤销", self.manager.deleted_rows.len()))
-                .size(12.0)
-                .color(pal().text_dim),
+            RichText::new(format!(
+                "{} 条已删除 · 点「恢复」撤销",
+                self.manager.deleted_rows.len()
+            ))
+            .size(12.0)
+            .color(pal().text_dim),
         );
         ui.add_space(6.0);
 
@@ -257,11 +268,7 @@ impl MxRunApp {
             self.refresh_search();
         }
         ui.add_space(6.0);
-        ui.label(
-            RichText::new("Esc 返回")
-                .size(12.0)
-                .color(pal().text_faint),
-        );
+        ui.label(RichText::new("Esc 返回").size(12.0).color(pal().text_faint));
     }
 
     /// The manager: AltRun's `frmShortCutMan`, as a view of the same window.
@@ -306,7 +313,10 @@ impl MxRunApp {
                 ("自动发现", Some(SourceFilter::Discovered)),
             ] {
                 if ui
-                    .selectable_label(self.manager.source == value, RichText::new(label).size(12.0))
+                    .selectable_label(
+                        self.manager.source == value,
+                        RichText::new(label).size(12.0),
+                    )
                     .clicked()
                 {
                     picked = value;
@@ -331,14 +341,20 @@ impl MxRunApp {
             // (undo lives there).
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .selectable_label(self.manager.show_deleted, RichText::new("最近删除").size(12.0))
+                    .selectable_label(
+                        self.manager.show_deleted,
+                        RichText::new("最近删除").size(12.0),
+                    )
                     .clicked()
                 {
                     self.list.pending_delete = None;
                     self.manager.show_deleted = !self.manager.show_deleted;
                     if self.manager.show_deleted {
                         self.manager.deleted_rows = self.store.deleted_sources();
-                        log_line(&format!("manage: deleted view ({} rows)", self.manager.deleted_rows.len()));
+                        log_line(&format!(
+                            "manage: deleted view ({} rows)",
+                            self.manager.deleted_rows.len()
+                        ));
                     }
                 }
                 if self.manager.can_edit_rows() && self.broken_count > 0 {
@@ -389,7 +405,10 @@ impl MxRunApp {
                 match &self.files.error {
                     Some(err) => (err.clone(), pal().danger),
                     None if Prefix::Files.strip(&self.list.input).is_empty() => (
-                        format!("文件搜索 · 输入关键字开始搜索（{} 索引）", self.file_index_name()),
+                        format!(
+                            "文件搜索 · 输入关键字开始搜索（{} 索引）",
+                            self.file_index_name()
+                        ),
                         pal().text_dim,
                     ),
                     None => (
@@ -404,9 +423,11 @@ impl MxRunApp {
             if self.files.active && self.files.error.is_some() {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("设置 → 文件搜索 里有指引：es.exe 用不了时可以改用 anything 的 ae.exe")
-                        .size(12.0)
-                        .color(pal().text_faint),
+                    RichText::new(
+                        "设置 → 文件搜索 里有指引：es.exe 用不了时可以改用 anything 的 ae.exe",
+                    )
+                    .size(12.0)
+                    .color(pal().text_faint),
                 );
             }
             return;
@@ -454,7 +475,8 @@ impl MxRunApp {
                     // an AUMID, which is machine noise in a table (`row_detail`
                     // says "Windows 应用" for those).
                     let detail = truncate_chars(&row_detail(item), 70);
-                    let launches = launch_label(indexed.launches).unwrap_or_else(|| "未启动".into());
+                    let launches =
+                        launch_label(indexed.launches).unwrap_or_else(|| "未启动".into());
 
                     let frame = egui::Frame::new()
                         .fill(bg)
@@ -476,21 +498,24 @@ impl MxRunApp {
                             );
                             ui.add_sized(
                                 [170.0, 18.0],
-                                egui::Label::new(RichText::new(truncate_chars(&item.title, 18)).size(13.0))
-                                    .truncate(),
+                                egui::Label::new(
+                                    RichText::new(truncate_chars(&item.title, 18)).size(13.0),
+                                )
+                                .truncate(),
                             );
                             ui.label(
                                 RichText::new(format!("{category} · {detail}"))
                                     .size(11.0)
                                     .color(pal().text_dim),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(launches)
-                                        .size(11.0)
-                                        .color(pal().text_faint),
-                                );
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(launches).size(11.0).color(pal().text_faint),
+                                    );
+                                },
+                            );
                         });
                     });
                     let rect = inner.response.rect;

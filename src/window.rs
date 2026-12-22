@@ -1,4 +1,4 @@
-use crate::{egui, Store, log_line, foreground_report, exec, ANIM_MS_DEFAULT};
+use crate::{ANIM_MS_DEFAULT, Store, egui, exec, foreground_report, log_line};
 use std::sync::atomic::{AtomicBool, Ordering};
 // ---------- window show / hide helpers (callable from any thread) ----------
 //
@@ -12,9 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // frames) were silently dropped, producing the "hotkey can show but never
 // hide" bug. Win32 ShowWindow is thread-safe and deterministic.
 
-use windows::Win32::Foundation::{
-    HWND, LPARAM, WPARAM,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -142,15 +140,7 @@ pub(crate) fn show_window_sized(ctx: &egui::Context, size: Option<[f32; 2]>) {
             } else {
                 SWP_NOSIZE | SWP_SHOWWINDOW
             };
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                ww as i32,
-                wh as i32,
-                flags,
-            );
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, ww as i32, wh as i32, flags);
             force_foreground(hwnd);
         },
         // Should not happen now that the handle lookup no longer requires the
@@ -302,8 +292,8 @@ pub(crate) fn apply_backdrop(hwnd: HWND, mode: &str) {
     // DWMWA_SYSTEMBACKDROP_TYPE = 38 (not in older SDK headers; raw value).
     const DWMWA_SYSTEMBACKDROP_TYPE: i32 = 38;
     let value: i32 = match mode {
-        "mica" => 2,     // DWMSBT_MAINWINDOW
-        "acrylic" => 3,  // DWMSBT_TRANSIENTWINDOW
+        "mica" => 2,    // DWMSBT_MAINWINDOW
+        "acrylic" => 3, // DWMSBT_TRANSIENTWINDOW
         other => match other.parse::<i32>() {
             Ok(v) if v > 0 => v,
             _ => return,
@@ -416,7 +406,8 @@ pub(crate) fn toggle_window(ctx: &egui::Context) {
 /// Ask winit to close the window (clean exit) from any thread.
 /// Set by the tray's 退出 just before it closes the window, so the close handler
 /// knows this one is meant (see the `close_requested` check in `App::ui`).
-pub(crate) static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static QUITTING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn close_window() {
     QUITTING.store(true, Ordering::Relaxed);

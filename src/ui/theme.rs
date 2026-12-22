@@ -1,4 +1,4 @@
-use crate::{log_line, Color32, egui, AtomicBool, Ordering};
+use crate::{AtomicBool, Color32, Ordering, egui, log_line};
 
 // ---------- palette ----------
 //

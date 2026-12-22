@@ -1,5 +1,5 @@
 //! Per-view state. Only the active list is used for keyboard and mouse dispatch.
-use crate::{filesearch, store, Indexed, ListSnapshot, Scored, SourceFilter};
+use crate::{Indexed, ListSnapshot, Scored, SourceFilter, filesearch, store};
 
 #[derive(Default)]
 pub(crate) struct ListState {
@@ -44,7 +44,8 @@ pub(crate) struct SettingsState {
     /// The settings page's 测试 verdicts, one per tool found.
     pub(crate) tool_checks: Vec<(filesearch::Engine, Result<String, String>)>,
     /// Probe running in the background for the settings page.
-    pub(crate) tool_check_job: Option<std::sync::mpsc::Receiver<Vec<(filesearch::Engine, Result<String, String>)>>>,
+    pub(crate) tool_check_job:
+        Option<std::sync::mpsc::Receiver<Vec<(filesearch::Engine, Result<String, String>)>>>,
     /// The settings page's manual-path boxes, kept across frames.
     pub(crate) es_path_edit: String,
     pub(crate) ae_path_edit: String,
@@ -70,7 +71,12 @@ pub(crate) struct FilesState {
     pub(crate) pending: Option<(String, std::time::Instant)>,
     /// In-flight search: a background thread that cannot be cancelled, only
     /// ignored (the query it was asked for travels with the answer).
-    pub(crate) job: Option<std::sync::mpsc::Receiver<(String, Result<(Vec<filesearch::FileHit>, filesearch::Engine), String>)>>,
+    pub(crate) job: Option<
+        std::sync::mpsc::Receiver<(
+            String,
+            Result<(Vec<filesearch::FileHit>, filesearch::Engine), String>,
+        )>,
+    >,
     /// Which tool answered the last file query (the status bar names `ae.exe`
     /// so a silent fallback is not a mystery).
     pub(crate) engine: Option<filesearch::Engine>,
@@ -113,7 +119,11 @@ mod tests {
 
     #[test]
     fn manager_filter_and_recent_launcher_never_overlap() {
-        let mut list = ListState { recent_only: true, input: "qq".into(), ..Default::default() };
+        let mut list = ListState {
+            recent_only: true,
+            input: "qq".into(),
+            ..Default::default()
+        };
         let mut manager = ManagerState::default();
         manager.set_active(true, &mut list);
         manager.source = Some(SourceFilter::Discovered);
