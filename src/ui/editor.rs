@@ -251,6 +251,9 @@ impl MxRunApp {
         // (AltRun reloaded its list for the same reason).
         self.rebuild_index(ctx);
         self.refresh_search();
+        if self.manager.active {
+            self.check_targets(ctx);
+        }
         match origin {
             Some(AddOrigin::External) => {
                 // Nothing usually stays on screen: the user was in Explorer,

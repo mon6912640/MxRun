@@ -186,10 +186,12 @@ impl MxRunApp {
             }
             Err(e) => {
                 // Roll back to the old hotkey.
-                if let Some(old_hk) = old {
-                    let _ = desktop.hotkeys.register(old_hk);
-                }
-                self.status = format!("注册失败（可能被占用）：{e}");
+                let state = if old.is_some_and(|hk| desktop.hotkeys.register(hk).is_ok()) {
+                    "原快捷键仍可用"
+                } else {
+                    "原快捷键未能恢复，请重新设置"
+                };
+                self.status = format!("注册失败（可能被占用），{state}。{e}");
             }
         }
     }

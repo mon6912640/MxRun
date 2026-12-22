@@ -3,8 +3,8 @@ use crate::ui::forms::AddForm;
 use crate::ui::theme::{apply_card_style, apply_theme_choice, pal};
 use crate::window::{
     CARD_RADIUS, FOCUS_EVER_HELD, QUITTING, WAKE_T0_US, anim_ms, apply_backdrop,
-    apply_round_corners, drag_window, foreground_is_ours, hide_silent_card, hide_window,
-    main_hwnd, show_window, us_since_start, window_visible,
+    apply_round_corners, drag_window, foreground_is_ours, hide_silent_card, hide_window, main_hwnd,
+    show_window, us_since_start, window_visible,
 };
 use crate::{
     Color32, Duration, Key, MxRunApp, Ordering, discover, egui, foreground_report, log_line,
@@ -111,10 +111,13 @@ impl eframe::App for MxRunApp {
 
         // Tray menu asked for the settings view.
         if self.requests.settings.swap(false, Ordering::Relaxed) {
-            self.settings.visible = true;
+            self.open_settings();
         }
         // Tray menu asked for a blank add card.
         if self.requests.new_item.swap(false, Ordering::Relaxed) {
+            if self.settings.visible {
+                self.leave_settings();
+            }
             self.add = Some(AddForm::blank(""));
             self.want_focus = true;
         }
@@ -131,6 +134,7 @@ impl eframe::App for MxRunApp {
         // A launch repair takes priority over a scan of the same snapshot.
         if self.repair.is_none() {
             self.receive_discovery(&ctx);
+            self.poll_health();
         }
 
         // Auto-discovery starts once the window is actually up (see
@@ -264,6 +268,7 @@ impl eframe::App for MxRunApp {
         if !visible {
             self.repair = None;
             self.list.pending_delete = None;
+            self.manager.dialog = None;
         }
         if !self.manager.active
             && self.list.pending_delete.is_some()
@@ -279,6 +284,7 @@ impl eframe::App for MxRunApp {
             self.reset_status();
         }
         if !self.settings.visible
+            && self.manager.dialog.is_none()
             && !self.ask_integration
             && self.toast.is_none()
             && self.add.is_none()
@@ -302,14 +308,19 @@ impl eframe::App for MxRunApp {
         // Global key handling (order matters: settings capture eats keys first,
         // then the add card, then the parameter prompt — each owns the keyboard
         // while it is open).
-        if self.settings.visible {
+        if self.settings.visible
+            && self.add.is_none()
+            && self.toast.is_none()
+            && !self.ask_integration
+        {
             if !self.settings.capturing_hotkey
                 && (ctx.input(|i| i.key_pressed(Key::Escape))
                     || ctx.input(|i| i.key_pressed(Key::F2)))
             {
-                self.settings.visible = false;
-                self.settings.pending_hotkey = None;
-                self.reset_status();
+                if self.settings.pending_hotkey.take().is_none() {
+                    self.leave_settings();
+                }
+                return;
             }
         } else if self.ask_integration {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
@@ -519,7 +530,17 @@ impl eframe::App for MxRunApp {
                 (self.card_alpha as f32 * self.anim_t) as u8,
             ))
             .corner_radius(egui::CornerRadius::same(CARD_RADIUS))
-            .inner_margin(egui::Margin::same(18))
+            .inner_margin(egui::Margin::same(
+                if (self.settings.visible || self.manager.active)
+                    && self.add.is_none()
+                    && self.toast.is_none()
+                    && !self.ask_integration
+                {
+                    0
+                } else {
+                    18
+                },
+            ))
             // The hairline fades with everything else, or an empty card would
             // still show its outline at the start of the fade.
             .stroke(egui::Stroke::new(
@@ -570,7 +591,11 @@ impl eframe::App for MxRunApp {
                 self.save_position();
             }
 
-            if self.settings.visible {
+            if self.settings.visible
+                && self.add.is_none()
+                && self.toast.is_none()
+                && !self.ask_integration
+            {
                 self.render_settings(ui);
             } else {
                 self.render_search(ui, &ctx);

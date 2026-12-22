@@ -45,6 +45,10 @@ impl MxRunApp {
         let t0 = std::time::Instant::now();
         let items = self.store.load_items().unwrap_or_default();
         self.items = index_items(items, &mut self.store);
+        self.count_manager_items();
+        if self.manager.active {
+            self.manager.deleted_rows = self.store.deleted_sources();
+        }
 
         // Icons are no longer fetched here: warming all of them before the first
         // frame cost ~0.6 s at 59 items and grows linearly with the list. They
@@ -151,7 +155,7 @@ impl MxRunApp {
     }
 
     /// Remember the list on screen, for the next keystroke's trailing digit.
-    pub(super) fn snapshot_list(&mut self) {
+    pub(crate) fn snapshot_list(&mut self) {
         let ids = self
             .list
             .results
@@ -258,8 +262,13 @@ impl MxRunApp {
         }
         // `b#3`: everything from `#` on is a row selector, not search text, so
         // the list keeps showing what you are choosing from while you type it.
-        let query = split_selector(self.list.input.trim()).0;
         let manage = self.manager.active;
+        let query = if manage {
+            self.list.input.trim()
+        } else {
+            split_selector(self.list.input.trim()).0
+        };
+        let path_query = manage.then(|| query.to_lowercase());
         // The manager's "where did this come from" switch is a *view* of the
         // manager, not a launcher-wide setting. Applying it to normal searches
         // made items vanish the moment you typed: 2026-10-31, after the user
@@ -330,6 +339,18 @@ impl MxRunApp {
                     &mut idx_buf,
                 ) {
                     self.list.results.push(sc);
+                } else if let Some(q) = &path_query
+                    && it
+                        .item
+                        .icon_target()
+                        .is_some_and(|s| s.to_lowercase().contains(q))
+                {
+                    self.list.results.push(Scored {
+                        idx,
+                        score: 0.,
+                        strong: false,
+                        hit_indices: vec![],
+                    });
                 }
             }
 
@@ -347,7 +368,19 @@ impl MxRunApp {
         } else {
             &self.items
         };
-        if recent_only {
+        if manage && self.manager.broken_only {
+            self.list
+                .results
+                .retain(|sc| rows[sc.idx].item.health == crate::Health::Broken);
+        }
+        if manage && let Some((column, desc)) = self.manager.sort {
+            self.list.results.sort_by(|a, b| {
+                let (a, b) = (&rows[a.idx], &rows[b.idx]);
+                let order = column.compare(a, b);
+                (if desc { order.reverse() } else { order })
+                    .then_with(|| a.item.title.cmp(&b.item.title))
+            });
+        } else if recent_only {
             self.list.results.sort_by(|a, b| {
                 rows[b.idx]
                     .last_used

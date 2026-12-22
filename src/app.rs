@@ -20,10 +20,9 @@ use crate::window::{
 };
 use crate::{
     ADD_SIZE, ANIM_RISE, Arc, Color32, Config, DEFAULT_HOTKEY, DISCOVERY_KEY, Duration,
-    GlobalHotKeyManager, Health, LAUNCHER_SIZE, MANAGER_SIZE, Matcher, Mutex, PENDING_PATHS,
-    SETTINGS_SIZE, Store, TrayIcon, current_exe_path, discover, egui, exe_build_stamp,
-    file_card_size, filesearch, integrate, log_line, parse_hotkey, repair, silent_start, store,
-    tray,
+    GlobalHotKeyManager, LAUNCHER_SIZE, MANAGER_SIZE, Matcher, Mutex, PENDING_PATHS, SETTINGS_SIZE,
+    Store, TrayIcon, current_exe_path, discover, egui, exe_build_stamp, file_card_size, filesearch,
+    integrate, log_line, parse_hotkey, repair, silent_start, store, tray,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -273,6 +272,7 @@ impl MxRunApp {
         let mut app = Self {
             files: FilesState::default(),
             settings: SettingsState {
+                portable: store::is_portable(),
                 es_path_edit: store.get_config("es_path").unwrap_or_default().to_string(),
                 ae_path_edit: store.get_config("ae_path").unwrap_or_default().to_string(),
                 ..Default::default()
@@ -364,6 +364,10 @@ impl MxRunApp {
     }
 
     pub(crate) fn reset_status(&mut self) {
+        if self.manager.active || self.settings.visible {
+            self.status.clear();
+            return;
+        }
         self.status = format!(
             "{} 呼出 / 隐藏 · Enter/空格 执行 · Ctrl+数字 选行执行 · F2 编辑 · F5 刷新 · 设置见托盘菜单",
             self.hotkey_str
@@ -444,10 +448,15 @@ impl MxRunApp {
     pub(crate) fn apply_window_size(&mut self, ctx: &egui::Context) {
         let want = if self.add.is_some() || self.toast.is_some() || self.ask_integration {
             ADD_SIZE
-        } else if self.manager.active {
-            MANAGER_SIZE
-        } else if self.settings.visible {
-            SETTINGS_SIZE
+        } else if self.settings.visible || self.manager.active {
+            // SetWindowPos uses physical pixels. Keep the table columns and
+            // controls at their logical width under Windows display scaling.
+            let size = if self.settings.visible {
+                SETTINGS_SIZE
+            } else {
+                MANAGER_SIZE
+            };
+            size.map(|v| (v * ctx.pixels_per_point()).round())
         } else if self.files.active {
             // `@` mode gets a taller card: the whole point of searching the disk
             // is seeing several answers at once (user's choice, 2026-09-19).
@@ -505,6 +514,7 @@ impl MxRunApp {
             guard.running = true;
             guard.forced = force;
         }
+        self.manager.health_job = None;
         log_line(&format!("discover: scan started (force={force})"));
         std::thread::spawn(move || {
             // Filesystem + COM only (see `discover::ScanInput`): the database
@@ -547,15 +557,12 @@ impl MxRunApp {
         } else {
             self.selected_launcher_item().map(|item| item.id.clone())
         };
+        self.manager.health_job = None;
         let report = discover::apply(&mut self.store, output);
         log_line(&format!("discover: {}", report.summary()));
         self.discovery_note = report.human();
         self.rebuild_index(ctx);
-        self.broken_count = self
-            .items
-            .iter()
-            .filter(|i| i.item.health == Health::Broken)
-            .count();
+
         self.refresh_search();
         if let Some(id) = selected {
             self.select_id(&id);
@@ -569,6 +576,9 @@ impl MxRunApp {
                 "刷新完成 · 新增 {} 项 · 修复 {} 项 · 仍有 {} 项失效",
                 report.added, report.repaired, self.broken_count
             );
+            if self.settings.visible || self.manager.active {
+                self.status = note.clone();
+            }
             log_line(&note);
             self.refresh_note = Some((std::time::Instant::now() + Duration::from_secs(4), note));
         } else if report.added > 0 || report.repaired > 0 {

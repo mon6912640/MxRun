@@ -32,6 +32,13 @@ pub(crate) struct ManagerState {
     /// Cached `deleted_sources()` for that panel — reading it per frame would
     /// scan the meta table during painting.
     pub(crate) deleted_rows: Vec<store::DeletedSource>,
+    pub(crate) broken_only: bool,
+    pub(crate) from_settings: bool,
+    pub(crate) sort: Option<(crate::ui::manager::Column, bool)>,
+    pub(crate) discovered: usize,
+    pub(crate) scroll_y: f32,
+    pub(crate) health_job: Option<std::sync::mpsc::Receiver<Vec<(crate::Item, crate::Health)>>>,
+    pub(crate) dialog: Option<crate::ui::manager::Dialog>,
     inactive: ListState,
 }
 
@@ -39,6 +46,9 @@ pub(crate) struct ManagerState {
 pub(crate) struct SettingsState {
     pub(crate) capturing_hotkey: bool,
     pub(crate) pending_hotkey: Option<String>,
+    pub(crate) portable: bool,
+    pub(crate) page: crate::ui::settings::Page,
+    pub(crate) exclusions: Option<String>,
     // settings view
     pub(crate) visible: bool,
     /// The settings page's 测试 verdicts, one per tool found.
@@ -109,6 +119,8 @@ impl ManagerState {
         std::mem::swap(list, &mut self.inactive);
         self.active = active;
         self.show_deleted = false;
+        self.dialog = None;
+        self.from_settings = false;
         self.deleted_rows.clear();
     }
 }

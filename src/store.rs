@@ -789,6 +789,30 @@ impl Store {
         Ok(())
     }
 
+    /// A cleanup is undoable, but its key must never block re-discovery.
+    /// Commit the snapshots and removals together. Abort on any stale row.
+    pub fn clean_broken(&self, items: &[Item]) -> Result<(), Box<dyn std::error::Error>> {
+        let tx = self.db.begin_write()?;
+        {
+            let mut commands = tx.open_table(COMMANDS)?;
+            let mut meta = tx.open_table(META)?;
+            for item in items {
+                let current = commands.get(item.id.as_str())?
+                    .map(|v| serde_json::from_str::<Item>(v.value())).transpose()?;
+                if item.health != Health::Broken || current.as_ref() != Some(item) {
+                    return Err("条目已更改，请重新检查".into());
+                }
+                let snapshot = serde_json::json!({
+                    "title": item.title, "at": now_secs(), "item": item,
+                });
+                meta.insert(gone_key("cleaned", &item.id).as_str(), snapshot.to_string().as_str())?;
+                commands.remove(item.id.as_str())?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Remove an item by id without leaving a tombstone (dropping the demo
     /// items on import — those are not "something the user deleted").
     pub fn delete_item_by_id(&self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -1003,6 +1027,11 @@ impl Store {
         if let Some(mut item) = restored {
             if item.id.is_empty() {
                 item.id = format!("{}:{}", item.source.provider, item.source.external_id);
+            }
+            if provider == "cleaned" && self.load_items()?.iter().any(|row| {
+                row.id == item.id || (!item.source.external_id.is_empty() && row.source == item.source)
+            }) {
+                return Err("该快捷项已经存在，已保留当前版本".into());
             }
             self.upsert_item(&item)?;
         }

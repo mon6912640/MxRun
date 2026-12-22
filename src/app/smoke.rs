@@ -42,7 +42,11 @@ fn page_switches_keep_commands_and_selection_local() {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(880.0, 560.0),
+                if app.settings.visible {
+                    crate::SETTINGS_SIZE.into()
+                } else {
+                    crate::MANAGER_SIZE.into()
+                },
             )),
             events,
             ..Default::default()
@@ -62,9 +66,30 @@ fn page_switches_keep_commands_and_selection_local() {
     };
 
     frame(&mut app, None);
-    app.settings.visible = true;
-    frame(&mut app, None);
-    app.settings.visible = false;
+    use crate::ui::settings::Page;
+    app.open_settings();
+    for page in [
+        Page::General,
+        Page::Appearance,
+        Page::Files,
+        Page::Discovery,
+        Page::Integration,
+        Page::About,
+    ] {
+        app.settings.page = page;
+        frame(&mut app, None);
+    }
+    app.enter_manage(&ctx);
+    app.list.input = "cmd".into();
+    app.refresh_search();
+    app.open_settings();
+    assert_eq!(app.settings.page, Page::About);
+    app.leave_settings();
+    assert!(app.manager.active);
+    assert_eq!(app.list.input, "cmd");
+    app.leave_manage();
+    assert!(app.settings.visible);
+    app.leave_settings();
     app.list.recent_only = true;
     app.enter_manage(&ctx);
     assert_eq!(app.list.results.len(), original);
@@ -87,4 +112,153 @@ fn page_switches_keep_commands_and_selection_local() {
     app.list.input = "@report".into();
     app.refresh_search();
     assert!(app.files.active && !app.calc_mode);
+}
+
+#[test]
+fn filtered_cleanup_is_atomic_reversible_and_does_not_block_rediscovery() {
+    use crate::{Action, Health, Item};
+    let dir = std::env::temp_dir().join(format!(
+        "mxrun-cleanup-test-{}-{}",
+        std::process::id(),
+        unix_now_secs()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let store = Store::open_at(dir.clone()).unwrap();
+    let broken = |id: &str| {
+        let mut item = Item {
+            id: id.into(),
+            title: id.into(),
+            health: Health::Broken,
+            actions: vec![Action::open(format!("D:/fixtures/{id}/gone.exe"))],
+            ..Default::default()
+        };
+        item.source.provider = "manual".into();
+        item.source.external_id = id.into();
+        item
+    };
+    let one = broken("first");
+    let two = broken("second");
+    store.upsert_item(&one).unwrap();
+    store.upsert_item(&two).unwrap();
+    store.bump_frecency(&one.id);
+    store.bump_param(&one.id, "arg");
+    let mut app = MxRunApp::from_store(&ctx, store, None, DEFAULT_HOTKEY.into(), false);
+    app.enter_manage(&ctx);
+    app.manager.broken_only = true;
+    app.manager.sort = Some((crate::ui::manager::Column::Title, true));
+    app.refresh_search();
+    assert_eq!(app.items[app.list.results[0].idx].item.id, "second");
+    let mut stale = two.clone();
+    stale.title = "changed".into();
+    assert!(app.store.clean_broken(&[one.clone(), stale]).is_err());
+    assert!(app.store.load_items().unwrap().contains(&one));
+    assert!(app.store.deleted_sources().is_empty());
+    app.list.input = "/FIXTURES/first/".into();
+    app.refresh_search();
+    let filtered: Vec<_> = app
+        .list
+        .results
+        .iter()
+        .map(|r| app.items[r.idx].item.clone())
+        .collect();
+    assert_eq!(filtered, vec![one.clone()]);
+    app.store.clean_broken(&filtered).unwrap();
+    assert!(!app.store.is_deleted("manual", "first"));
+    assert!(app.store.load_items().unwrap().contains(&two));
+    let deleted = app.store.deleted_sources();
+    assert_eq!(deleted.len(), 1);
+    let row = &deleted[0];
+    assert!(
+        app.store
+            .restore_deleted(&row.provider, &row.external_id)
+            .unwrap()
+    );
+    assert!(app.store.load_items().unwrap().contains(&one));
+    assert_eq!(app.store.get_frecency(&one.id).count, 1);
+    assert_eq!(app.store.param_history(&one.id, 1)[0].0, "arg");
+    app.store.clean_broken(&filtered).unwrap();
+    let mut fresh = one.clone();
+    fresh.title = "new".into();
+    app.store.upsert_item(&fresh).unwrap();
+    assert!(
+        app.store
+            .restore_deleted(&row.provider, &row.external_id)
+            .is_err()
+    );
+    assert!(app.store.load_items().unwrap().contains(&fresh));
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn virtual_rows_follow_keyboard_and_escape_cancels_cleanup() {
+    use crate::{Action, Health, Item, ui::manager::Dialog};
+    let dir = std::env::temp_dir().join(format!(
+        "mxrun-scroll-test-{}-{}",
+        std::process::id(),
+        unix_now_secs()
+    ));
+    let ctx = egui::Context::default();
+    install_cjk_font(&ctx);
+    let store = Store::open_at(dir.clone()).unwrap();
+    let items: Vec<_> = (0..500)
+        .map(|n| Item {
+            id: format!("row-{n}"),
+            title: format!("test-row-{n:03}"),
+            health: Health::Broken,
+            actions: vec![Action::open(format!("D:/absent/{n}.exe"))],
+            ..Default::default()
+        })
+        .collect();
+    store.save_items(&items);
+    let mut app = MxRunApp::from_store(&ctx, store, None, DEFAULT_HOTKEY.into(), false);
+    app.enter_manage(&ctx);
+    app.manager.broken_only = true;
+    app.refresh_search();
+    let frame = |app: &mut MxRunApp, key: Option<Key>| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                crate::MANAGER_SIZE.into(),
+            )),
+            ..Default::default()
+        };
+        if let Some(key) = key {
+            raw.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.handle_manage_keys(&ctx);
+            app.render_manager(ui);
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("test-row-") => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = frame(&mut app, None);
+    assert!(first.len() < 10 && first.contains(&"test-row-000".to_string()));
+    app.list.selected = 498;
+    assert!(frame(&mut app, Some(Key::ArrowDown)).contains(&"test-row-499".to_string()));
+    app.list.selected = 1;
+    assert!(frame(&mut app, Some(Key::ArrowUp)).contains(&"test-row-000".to_string()));
+    app.manager.dialog = Some(Dialog::Clean(items[..2].to_vec()));
+    frame(&mut app, None);
+    frame(&mut app, Some(Key::Escape));
+    assert!(app.manager.active && app.manager.dialog.is_none());
+    assert!(app.store.deleted_sources().is_empty());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
 }

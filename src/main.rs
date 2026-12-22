@@ -211,13 +211,9 @@ fn file_card_size() -> [f32; 2] {
     let rows = FILE_CARD_ROWS as f32 * ROW_HEIGHT + LIST_CHROME;
     [LAUNCHER_SIZE[0], rows.max(LAUNCHER_SIZE[1])]
 }
-/// The manager is wider on purpose: command lines are long, and AltRun's own
-/// manager gave the command column 400px for the same reason.
-const MANAGER_SIZE: [f32; 2] = [880.0, 560.0];
-/// Settings grew past the launcher's height (hotkey + discovery + integration),
-/// and a settings page that hides its own buttons is worse than a taller card.
-/// It scrolls too, so nothing can fall off the bottom again.
-const SETTINGS_SIZE: [f32; 2] = [680.0, 560.0];
+/// Logical sizes of the two compact management pages, scaled at the Win32 boundary.
+const MANAGER_SIZE: [f32; 2] = [860.0, 510.0];
+const SETTINGS_SIZE: [f32; 2] = [800.0, 410.0];
 
 /// The row number in the first column.
 ///
