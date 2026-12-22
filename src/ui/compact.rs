@@ -112,12 +112,28 @@ impl MxRunApp {
         self.status.clear();
     }
 
+    pub(crate) fn handle_settings_keys(&mut self, ctx: &egui::Context) -> bool {
+        if self.settings.capturing_hotkey
+            || !ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::F2))
+        {
+            return false;
+        }
+        if self.settings.pending_hotkey.take().is_none() {
+            self.leave_settings();
+        }
+        ctx.request_repaint();
+        true
+    }
+
     pub(crate) fn leave_settings(&mut self) {
         self.settings.visible = false;
         self.settings.capturing_hotkey = false;
         self.settings.pending_hotkey = None;
         self.want_focus = true;
         self.reset_status();
+        if self.files.active || self.calc_mode {
+            self.refresh_search();
+        }
     }
 
     pub(super) fn scanning(&self) -> bool {

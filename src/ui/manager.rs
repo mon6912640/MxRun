@@ -125,6 +125,7 @@ impl MxRunApp {
         if self.manager.active {
             return;
         }
+        self.manager.launcher_selection = self.selected_launcher_item().map(|item| item.id.clone());
         self.manager.set_active(true, &mut self.list);
         self.manager.from_settings = from_settings;
         self.list.scroll_selected = true;
@@ -143,17 +144,19 @@ impl MxRunApp {
         let back = self.manager.from_settings;
         self.manager.set_active(false, &mut self.list);
         self.manager.health_job = None;
+        self.settings.visible = back;
+        self.reset_status();
         self.refresh_search();
+        if let Some(id) = self.manager.launcher_selection.take() {
+            self.select_id(&id);
+        }
         if !self.files.active && !self.calc_mode {
             self.snapshot_list();
         }
-        self.want_focus = true;
-        self.settings.visible = back;
         if back {
             self.status.clear();
-        } else {
-            self.reset_status();
         }
+        self.want_focus = true;
     }
 
     pub(super) fn set_filter(&mut self, source: Option<SourceFilter>, broken: bool, deleted: bool) {

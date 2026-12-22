@@ -10,7 +10,60 @@ use crate::{
     TextFormat, egui, log_line, repair, search_box,
 };
 
+/// Keep the hit area inside the existing title strip and its top padding.
+/// Allocating a 28-point widget in the row would push the results down.
+fn title_button(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    tip: &str,
+    draw: impl FnOnce(&egui::Ui, egui::Pos2, Color32),
+) -> bool {
+    let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(28.0));
+    let response = ui
+        .interact(rect, ui.id().with(tip), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    let color = if response.hovered() || response.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(rect, 5, super::compact::selected());
+        pal().accent
+    } else {
+        pal().text_dim
+    };
+    draw(ui, center, color);
+    response.clicked()
+}
+
+fn gear(ui: &egui::Ui, center: egui::Pos2, color: Color32) {
+    let stroke = egui::Stroke::new(1.35, color);
+    let mut outline = Vec::with_capacity(32);
+    for tooth in 0..8 {
+        for (offset, radius) in [(-0.32, 6.0), (-0.18, 7.8), (0.18, 7.8), (0.32, 6.0)] {
+            let angle = (tooth as f32 + offset) * std::f32::consts::FRAC_PI_4;
+            outline.push(center + egui::Vec2::angled(angle) * radius);
+        }
+    }
+    ui.painter().add(egui::Shape::closed_line(outline, stroke));
+    ui.painter().circle_stroke(center, 2.6, stroke);
+}
+
 impl MxRunApp {
+    /// Only dispatched by the launcher's keyboard branch, never globally.
+    pub(crate) fn launcher_navigation(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.any_popup_open() {
+            return false;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::M)) {
+            self.enter_manage(ctx);
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Comma)) {
+            self.open_settings();
+        } else {
+            return false;
+        }
+        ctx.request_repaint();
+        true
+    }
+
     fn name_layout_job(&self, sc: &Scored) -> LayoutJob {
         // `get`, never `[]`: a stale index must draw nothing, not kill the app.
         let Some(item) = (if self.files.active {
@@ -93,58 +146,67 @@ impl MxRunApp {
             return;
         }
 
-        // --- Title strip ---
-        //
-        // The card is frameless, so this is its title bar: the app name, with a
-        // small grip right behind it, like a nameplate with a handle. (It was
-        // centred first, then flush right — both read as a stray underline,
-        // because nothing anchored them; next to the name it looks deliberate.)
-        // The strip is one *row*: the name, the grip on the card's centre line,
-        // and the mode chip at the right end. (Wrapping it in `horizontal` is
-        // load-bearing: a bare `with_layout` here would claim the whole rest of
-        // the card and push the search box to the bottom — seen and fixed
-        // 2026-09-19.) The grip sits at the card's centre because that is where
-        // the user asked for it: flush right looked stray, and next to the name
-        // read like punctuation.
+        // One row for the logo, centered drag grip, optional mode and navigation.
         const GRIP_W: f32 = 26.0;
         let logo = self.logo_texture(ui.ctx());
-        ui.horizontal(|ui| {
-            // The app mark, to the left of the name (2026-10-17, user asked):
-            // this strip *is* the card's title bar, and a nameplate with a logo
-            // reads as a product rather than a stray word.
-            //
-            // Sized to the label's own row height, not bigger: the card's height
-            // is a constant (`LIST_CHROME` + rows × `ROW_HEIGHT`), so growing
-            // this row would eat into the list for no reason.
-            //
-            // `Sense::hover` on purpose: the whole card is the drag handle, and
-            // an image that sensed clicks would take the ground away under the
-            // pointer for those 14 points (踩坑 23 is the same class of bug).
-            ui.add(
-                egui::Image::new(egui::load::SizedTexture::new(logo, egui::vec2(14.0, 14.0)))
-                    .sense(egui::Sense::hover()),
-            );
-            ui.add_space(2.0);
-            let title = ui.label(RichText::new("MxRun").size(12.0).color(pal().text_dim));
-            let grip = egui::Rect::from_center_size(
-                egui::pos2(ui.max_rect().center().x, title.rect.center().y),
-                egui::vec2(GRIP_W, 3.0),
-            );
-            ui.painter()
-                .rect_filled(grip, egui::CornerRadius::same(2), pal().grip);
-            // Right side: the mode chip (only while a mode is on).
-            if let Some((label, color)) = self.mode_chip() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::Frame::new()
-                        .fill(pal().chip_bg)
-                        .corner_radius(egui::CornerRadius::same(4))
-                        .inner_margin(egui::Margin::symmetric(6, 1))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(label).size(11.0).color(color));
-                        });
-                });
-            }
-        });
+        let navigated = ui
+            .horizontal(|ui| {
+                // The app mark, to the left of the name (2026-10-17, user asked):
+                // this strip *is* the card's title bar, and a nameplate with a logo
+                // reads as a product rather than a stray word.
+                //
+                // Sized to the label's own row height, not bigger: the card's height
+                // is a constant (`LIST_CHROME` + rows × `ROW_HEIGHT`), so growing
+                // this row would eat into the list for no reason.
+                //
+                // `Sense::hover` on purpose: the whole card is the drag handle, and
+                // an image that sensed clicks would take the ground away under the
+                // pointer for those 14 points (踩坑 23 is the same class of bug).
+                ui.add(
+                    egui::Image::new(egui::load::SizedTexture::new(logo, egui::vec2(14.0, 14.0)))
+                        .sense(egui::Sense::hover()),
+                );
+                ui.add_space(2.0);
+                let title = ui.label(RichText::new("MxRun").size(12.0).color(pal().text_dim));
+                let grip = egui::Rect::from_center_size(
+                    egui::pos2(ui.max_rect().center().x, title.rect.center().y),
+                    egui::vec2(GRIP_W, 3.0),
+                );
+                ui.painter()
+                    .rect_filled(grip, egui::CornerRadius::same(2), pal().grip);
+                let settings = egui::pos2(ui.max_rect().right() - 14., title.rect.center().y - 2.);
+                if title_button(ui, settings, "设置  Ctrl+,", gear) {
+                    self.open_settings();
+                    return true;
+                }
+                if title_button(
+                    ui,
+                    settings - egui::vec2(33., 0.),
+                    "快捷项管理  Ctrl+M",
+                    super::compact::grid,
+                ) {
+                    self.enter_manage(ctx);
+                    return true;
+                }
+                if let Some((label, color)) = self.mode_chip() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(67.);
+                        egui::Frame::new()
+                            .fill(pal().chip_bg)
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(label).size(11.0).color(color));
+                            });
+                    });
+                }
+                false
+            })
+            .inner;
+        if navigated {
+            ctx.request_repaint();
+            return;
+        }
         ui.add_space(3.0);
         let resp = search_box::show(ui, &mut self.list.input);
         if self.want_focus {

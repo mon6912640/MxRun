@@ -369,7 +369,7 @@ impl MxRunApp {
             return;
         }
         self.status = format!(
-            "{} 呼出 / 隐藏 · Enter/空格 执行 · Ctrl+数字 选行执行 · F2 编辑 · F5 刷新 · 设置见托盘菜单",
+            "{} 呼出 / 隐藏 · Enter/空格 执行 · Ctrl+数字 选行执行 · F2 编辑 · F5 刷新",
             self.hotkey_str
         );
     }
@@ -548,7 +548,7 @@ impl MxRunApp {
         let Some(output) = output else {
             return;
         };
-        let selected = if self.manager.active {
+        let selected = if self.manager.active || (self.settings.visible && !self.files.active) {
             self.list
                 .results
                 .get(self.list.selected)

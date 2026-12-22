@@ -191,6 +191,7 @@ impl eframe::App for MxRunApp {
             // Just got hidden — by the hotkey, Esc, or focus loss. AltRun clears
             // the box on hide too (actHideExecute), so the next summon starts
             // from a clean slate instead of a stale query.
+            self.manager.clear_hidden_query();
             self.list.input.clear();
             self.list.selected = 0;
             // An open prompt dies with the window as well: coming back to a
@@ -313,13 +314,7 @@ impl eframe::App for MxRunApp {
             && self.toast.is_none()
             && !self.ask_integration
         {
-            if !self.settings.capturing_hotkey
-                && (ctx.input(|i| i.key_pressed(Key::Escape))
-                    || ctx.input(|i| i.key_pressed(Key::F2)))
-            {
-                if self.settings.pending_hotkey.take().is_none() {
-                    self.leave_settings();
-                }
+            if self.handle_settings_keys(&ctx) {
                 return;
             }
         } else if self.ask_integration {
@@ -352,6 +347,9 @@ impl eframe::App for MxRunApp {
                 return;
             }
         } else {
+            if self.launcher_navigation(&ctx) {
+                return;
+            }
             // Esc, two stages (AltRun §1.1): clear the box first, dismiss only
             // when there is nothing left to clear.
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -375,10 +373,7 @@ impl eframe::App for MxRunApp {
                 self.execute_selected(&ctx);
                 return;
             }
-            // F2 edits the selected item — AltRun's own binding
-            // (docs/AltRun交互规格.md §1). The settings page it used to open
-            // lives in the tray menu now, which is where AltRun kept its 配置
-            // dialog as well.
+            // F2 remains dedicated to editing the selected item.
             if ctx.input(|i| i.key_pressed(Key::F2)) {
                 self.open_edit();
             }

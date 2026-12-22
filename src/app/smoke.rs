@@ -192,6 +192,125 @@ fn filtered_cleanup_is_atomic_reversible_and_does_not_block_rediscovery() {
 }
 
 #[test]
+fn launcher_title_actions_restore_search_selection_and_focus() {
+    use egui::{Event, Modifiers, PointerButton, pos2};
+    let dir = std::env::temp_dir().join(format!(
+        "mxrun-title-{}-{}",
+        std::process::id(),
+        unix_now_secs()
+    ));
+    let ctx = egui::Context::default();
+    install_cjk_font(&ctx);
+    let store = Store::open_at(dir.clone()).unwrap();
+    let mut app = MxRunApp::from_store(&ctx, store, None, DEFAULT_HOTKEY.into(), false);
+    app.search_tools = Default::default();
+    for title in ["Nav Alpha", "Nav Beta"] {
+        app.store
+            .upsert_item(&crate::Item {
+                id: title.into(),
+                title: title.into(),
+                actions: vec![crate::Action::open("calc.exe")],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    app.rebuild_index(&ctx);
+    app.list.input = "nav".into();
+    app.refresh_search();
+    assert!(app.list.results.len() > 1);
+    app.list.selected = 1;
+    let selected = app.selected_launcher_item().unwrap().id.clone();
+    app.want_focus = true;
+    let frame = |app: &mut MxRunApp, events: Vec<Event>| {
+        let size = if app.settings.visible {
+            crate::SETTINGS_SIZE
+        } else if app.manager.active {
+            crate::MANAGER_SIZE
+        } else {
+            crate::LAUNCHER_SIZE
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let settings = app.settings.visible;
+            let manager = app.manager.active;
+            let consumed = if settings {
+                app.handle_settings_keys(&ctx)
+            } else if manager {
+                app.handle_manage_keys(&ctx)
+            } else {
+                app.launcher_navigation(&ctx)
+            };
+            if consumed {
+                return;
+            }
+            let panel = egui::Frame::new()
+                .stroke((1., egui::Color32::WHITE))
+                .inner_margin(if manager || settings { 0 } else { 18 });
+            egui::CentralPanel::default().frame(panel).show(ui, |ui| {
+                if settings {
+                    app.render_settings(ui);
+                } else {
+                    app.render_search(ui, &ctx);
+                }
+            });
+        });
+        out.textures_delta.clear();
+    };
+    let key = |key, modifiers| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    frame(&mut app, vec![]);
+    let focus = ctx.memory(|m| m.focused()).unwrap();
+    for (key_code, x, manager) in [(Key::M, 614., true), (Key::Comma, 647., false)] {
+        for mouse in [true, false] {
+            if mouse {
+                let pos = pos2(x, 26.);
+                for pressed in [true, false] {
+                    frame(
+                        &mut app,
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            } else {
+                frame(&mut app, vec![key(key_code, Modifiers::CTRL)]);
+            }
+            assert_eq!(app.manager.active, manager);
+            assert_eq!(app.settings.visible, !manager);
+            frame(&mut app, vec![]);
+            if manager {
+                assert!(app.list.input.is_empty());
+                app.list.input = "cmd".into();
+                app.refresh_search();
+            }
+            frame(&mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+            frame(&mut app, vec![]);
+            assert!(!app.manager.active && !app.settings.visible);
+            assert_eq!(app.list.input, "nav");
+            assert_eq!(app.selected_launcher_item().unwrap().id, selected);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(focus));
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn virtual_rows_follow_keyboard_and_escape_cancels_cleanup() {
     use crate::{Action, Health, Item, ui::manager::Dialog};
     let dir = std::env::temp_dir().join(format!(

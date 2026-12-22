@@ -39,6 +39,7 @@ pub(crate) struct ManagerState {
     pub(crate) scroll_y: f32,
     pub(crate) health_job: Option<std::sync::mpsc::Receiver<Vec<(crate::Item, crate::Health)>>>,
     pub(crate) dialog: Option<crate::ui::manager::Dialog>,
+    pub(crate) launcher_selection: Option<String>,
     inactive: ListState,
 }
 
@@ -103,16 +104,29 @@ impl ManagerState {
         self.active && !self.show_deleted
     }
 
+    /// Hiding the window also ends a launcher session parked behind the manager.
+    pub(crate) fn clear_hidden_query(&mut self) {
+        if self.active {
+            self.inactive.input.clear();
+            self.inactive.selected = 0;
+            self.launcher_selection = None;
+        }
+    }
+
     /// Swap buffers without copying results. Row indices and digit snapshots
     /// expire on transition because the manager can rebuild the entire index.
     pub(crate) fn set_active(&mut self, active: bool, list: &mut ListState) {
         if active == self.active {
             return;
         }
-        list.input.clear();
+        // Keep the launcher's query and cursor while browsing the manager.
+        // A new manager session always starts with an empty filter.
+        if !active {
+            list.input.clear();
+            list.selected = 0;
+        }
         list.results.clear();
         list.pending_delete = None;
-        list.selected = 0;
         list.hover_row = None;
         list.scroll_selected = false;
         list.prev_list = ListSnapshot::default();
@@ -146,6 +160,7 @@ mod tests {
         list.prev_list.ids.push("old".into());
         manager.set_active(false, &mut list);
         assert!(list.recent_only);
+        assert_eq!(list.input, "qq");
         assert_eq!(manager.filter(), None);
         manager.set_active(true, &mut list);
         assert!(list.pending_delete.is_none());
