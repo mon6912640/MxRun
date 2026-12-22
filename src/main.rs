@@ -8848,6 +8848,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn qq_digit_uses_the_previous_order_and_respects_a_new_match() {
+        let mut items = seed_items().into_iter();
+        let mut shortcut = |name: &str| {
+            let mut item = items.next().unwrap();
+            item.title = name.into();
+            item.keywords = vec![name.into()];
+            index_for(item)
+        };
+        let rows = [shortcut("QQ音乐"), shortcut("QQ")];
+        let previous = rank_all(&rows, "qq", MAX_ROWS);
+        assert_eq!(previous[0].0, "QQ");
+        assert_eq!(previous[1].0, "QQ音乐");
+        assert_eq!(digit_verdict("qq2", "qq", previous.len(), 0, false), DigitVerdict::Run(1));
+        assert_ne!(digit_verdict("qq2", "qq", previous.len(), 1, false), DigitVerdict::Run(1));
+    }
+
+    #[test]
+    #[ignore = "manual search timing on deterministic synthetic data"]
+    fn search_timing() {
+        let seed = seed_items().into_iter().next().unwrap();
+        let rows: Vec<_> = (0..1000).map(|i| {
+            let mut item = seed.clone();
+            item.title = format!("应用 {i} - Tool {i}");
+            item.keywords = vec![format!("app{i}")];
+            index_for(item)
+        }).collect();
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let started = std::time::Instant::now();
+            for query in ["a", "ap", "app42", "工具", "tool", "xyz", "应用"] {
+                std::hint::black_box(rank_all(&rows, query, MAX_ROWS));
+            }
+            samples.push(started.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        eprintln!("1000 items / 7 queries: median {} us", samples[5]);
+    }
+
     /// The launch counter is what fills the right-hand side of a row.
     #[test]
     fn launch_label_hides_zero_and_counts_the_rest() {
