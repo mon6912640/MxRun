@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/mon6912640/MxRun/releases/latest">下载 Windows 便携版</a></strong>　·　<a href="docs/使用指南.md">使用指南</a>　·　<a href="https://github.com/mon6912640/MxRun/releases">更新日志</a>
+  <strong><a href="https://mon6912640.github.io/MxRun/">项目官网</a></strong>　·　<strong><a href="https://github.com/mon6912640/MxRun/releases/latest">下载 Windows 便携版</a></strong>　·　<a href="docs/使用指南.md">使用指南</a>　·　<a href="https://github.com/mon6912640/MxRun/releases">更新日志</a>
 </p>
 
 <p align="center">
