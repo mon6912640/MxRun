@@ -505,7 +505,7 @@ impl MxRunApp {
         if toggle(
             ui,
             "自动发现应用",
-            "启动时扫描开始菜单，添加新安装的应用",
+            "启动时扫描开始菜单、桌面和 Windows 商店应用",
             enabled,
         ) {
             self.store

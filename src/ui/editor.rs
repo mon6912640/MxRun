@@ -154,7 +154,7 @@ impl MxRunApp {
             "created"
         };
 
-        let customized = item.source.provider == discover::PROVIDER
+        let customized = discover::is_shortcut_provider(&item.source.provider)
             && item.default_action().and_then(action_command) != Some(command.as_str());
         if customized {
             item.health = Health::Unknown;

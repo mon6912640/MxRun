@@ -1,0 +1,4 @@
+# Keep machine-local build and test artifacts inside the repository workspace.
+# The directory is ignored so it never becomes part of a commit.
+[build]
+target-dir = ".local/target"

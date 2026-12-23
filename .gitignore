@@ -1,4 +1,5 @@
 /target
+.local/
 
 # Vision-tool scratch space (screenshots for verification runs).
 .dsh-vision-router/

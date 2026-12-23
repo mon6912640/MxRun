@@ -22,7 +22,7 @@ impl MxRunApp {
         let old = row.item.clone();
         let mut candidate = None;
         if !manual && self.store.meta(&repair::custom_key(&old.id)).is_none() {
-            let next = repair::check(&old, &discover::start_menu_roots());
+            let next = repair::check(&old, &discover::shortcut_roots());
             if next.health == Health::Ok {
                 candidate = Some(next);
             }

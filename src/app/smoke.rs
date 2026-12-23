@@ -207,7 +207,7 @@ fn discovery_row_stays_still_on_hover_and_during_scan() {
     app.settings.page = Page::Discovery;
     app.broken_count = 3;
     app.discovery_note =
-        "已扫描开始菜单：没有新应用（这次检查了 2 个快捷方式，149 个没变化，用时 587ms）".into();
+        "已扫描快捷方式：没有新应用（这次检查了 2 个快捷方式，149 个没变化，用时 587ms）".into();
     for scale in [1., 1.25, 1.5] {
         ctx.set_pixels_per_point(scale);
         let mut frame = |x, busy: bool| {
@@ -238,7 +238,7 @@ fn discovery_row_stays_still_on_hover_and_during_scan() {
             };
             (
                 text_pos("扫描"),
-                text_pos("已扫描开始菜单"),
+                text_pos("已扫描快捷方式"),
                 text_pos("按真实路径"),
             )
         };

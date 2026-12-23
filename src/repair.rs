@@ -54,7 +54,7 @@ fn install_path(path: &Path) -> Option<Vec<String>> {
 /// The original shortcut is the only source of a replacement. Never search
 /// by filename or adopt a new command-line tail.
 fn replacement(item: &Item, roots: &[std::path::PathBuf]) -> Option<Item> {
-    if item.source.provider != discover::PROVIDER {
+    if !discover::is_shortcut_provider(&item.source.provider) {
         return None;
     }
     let link = Path::new(&item.source.external_id);
@@ -194,7 +194,7 @@ impl MxRunApp {
         ctx.request_repaint_after(Duration::from_millis(200));
         ctx.request_repaint();
         std::thread::spawn(move || {
-            let result = check(&item, &discover::start_menu_roots());
+            let result = check(&item, &discover::shortcut_roots());
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -429,7 +429,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(crate::health_of(&old), Health::Broken);
-        let fixed = check(&old, &discover::start_menu_roots());
+        let fixed = check(&old, &discover::shortcut_roots());
         assert_eq!(fixed.icon_target(), expected.to_str());
         assert_eq!(crate::health_of(&fixed), Health::Ok);
     }
@@ -452,6 +452,17 @@ mod tests {
         assert_eq!(item.keywords, f.old.keywords);
         assert_eq!(store.get_frecency(&item.id).count, 1);
         assert_eq!(store.param_history(&item.id, 1)[0].0, "demo");
+    }
+
+    #[test]
+    fn desktop_shortcuts_can_be_repaired_from_their_own_link() {
+        let f = Fixture::new();
+        let mut old = f.old.clone();
+        old.source.provider = discover::DESKTOP_PROVIDER.into();
+
+        let fixed = check(&old, std::slice::from_ref(&f.root));
+        assert_eq!(fixed.health, Health::Ok);
+        assert_eq!(fixed.icon_target(), f.next.to_str());
     }
 
     #[test]

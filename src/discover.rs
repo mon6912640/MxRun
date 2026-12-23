@@ -1,4 +1,4 @@
-//! App auto-discovery (P0-4): the Start Menu is the list of what is installed.
+//! App auto-discovery (P0-4): Start Menu and Desktop shortcuts plus Store apps.
 //!
 //! Measured on the machine this was written for: 193 shortcuts (175 `.lnk` +
 //! 18 `.url`) in the two Start Menu folders, and resolving one `.lnk` to its
@@ -31,6 +31,9 @@ use std::time::UNIX_EPOCH;
 /// Provider name for everything found on disk.
 pub const PROVIDER: &str = "startmenu";
 
+/// Provider name for shortcuts found on the current or public Desktop.
+pub const DESKTOP_PROVIDER: &str = "desktop";
+
 /// Provider name for UWP / Store apps.
 pub const UWP_PROVIDER: &str = "uwp";
 
@@ -42,11 +45,14 @@ const UWP_TARGET_PREFIX: &str = "shell:AppsFolder\\";
 
 /// Is this provider one of ours (something a scan put in the list)?
 ///
-/// The manager's "自动发现" filter and the bulk delete both key on this, so it
-/// must know about **every** discovery source — forgetting UWP here would file
-/// 41 scanned apps under "手工 / 导入".
+/// The manager's "自动发现" filter and bulk delete use this for every source.
 pub fn is_discovered_provider(provider: &str) -> bool {
-    provider == PROVIDER || provider == UWP_PROVIDER
+    is_shortcut_provider(provider) || provider == UWP_PROVIDER
+}
+
+/// Is this provider backed by a `.lnk` file that can be resolved or repaired?
+pub fn is_shortcut_provider(provider: &str) -> bool {
+    provider == PROVIDER || provider == DESKTOP_PROVIDER
 }
 
 /// Bump when the filtering rules change: the cache key includes it, so a new
@@ -215,7 +221,7 @@ impl ScanReport {
     /// Wording for the status line / settings page.
     pub fn human(&self) -> String {
         if self.repaired > 0 {
-            return format!("已扫描开始菜单，新增 {} 项，修复 {} 项", self.added, self.repaired);
+            return format!("已扫描快捷方式，新增 {} 项，修复 {} 项", self.added, self.repaired);
         }
         if self.added == 0 {
             // This used to print "现有 N 个", which read as "the list has N
@@ -223,12 +229,12 @@ impl ScanReport {
             // cached re-scan showed "没有新应用（现有 2 个）" on a 157-item list
             // (spotted in a screenshot, 2026-09-17). Say what was examined.
             format!(
-                "已扫描开始菜单：没有新应用（这次检查了 {} 个快捷方式，{} 个没变化，用时 {}ms）",
+                "已扫描快捷方式：没有新应用（这次检查了 {} 个快捷方式，{} 个没变化，用时 {}ms）",
                 self.seen, self.cached, self.millis
             )
         } else {
             format!(
-                "自动发现 {} 个应用（开始菜单 {} + 系统应用 {}；跳过 {} 个卸载/帮助类、{} 个网页快捷方式）",
+                "自动发现 {} 个应用（快捷方式 {} + Windows 应用 {}；跳过 {} 个卸载/帮助类、{} 个网页快捷方式）",
                 self.added,
                 self.added.saturating_sub(self.uwp_added()),
                 self.uwp_added(),
@@ -251,7 +257,7 @@ impl ScanReport {
 /// Order matters: the user's shortcuts win, so a name they created themselves
 /// takes precedence over the vendor's.
 pub fn start_menu_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
         roots.push(
             PathBuf::from(appdata)
@@ -269,6 +275,58 @@ pub fn start_menu_roots() -> Vec<PathBuf> {
                 .join("Start Menu")
                 .join("Programs"),
         );
+    }
+    roots
+}
+
+/// The current user's redirected Desktop and the shared Desktop.
+pub fn desktop_roots() -> Vec<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop};
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for folder_id in [&FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
+        if let Some(root) = known_folder_path(folder_id)
+            && root.is_dir()
+            && !roots
+                .iter()
+                .any(|known| normalize(known) == normalize(&root))
+        {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+fn known_folder_path(folder_id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+
+    let path = unsafe { SHGetKnownFolderPath(folder_id, KNOWN_FOLDER_FLAG(0), None) }.ok()?;
+    if path.is_null() {
+        return None;
+    }
+    let result = unsafe { path.to_string() }.ok().map(PathBuf::from);
+    unsafe { CoTaskMemFree(Some(path.0.cast())) };
+    result
+}
+
+/// All shortcut locations used by discovery, in precedence order.
+pub fn shortcut_roots() -> Vec<PathBuf> {
+    scan_roots().into_iter().map(|(_, root)| root).collect()
+}
+
+fn scan_roots() -> Vec<(&'static str, PathBuf)> {
+    let mut roots = start_menu_roots()
+        .into_iter()
+        .map(|root| (PROVIDER, root))
+        .collect::<Vec<_>>();
+    for desktop in desktop_roots() {
+        if !roots
+            .iter()
+            .any(|(_, known)| normalize(known) == normalize(&desktop))
+        {
+            roots.push((DESKTOP_PROVIDER, desktop));
+        }
     }
     roots
 }
@@ -565,14 +623,14 @@ pub(crate) fn is_system_tool(target: &Path) -> bool {
 /// and those are exactly the rows that were taking the top of short queries.
 /// This is the self-healing half.
 ///
-/// Two guard rails: only items a scan put there (`startmenu` — a manual or
-/// imported entry is never touched), and only ones **never launched** — if the
+/// Two guard rails: only items a shortcut scan put there — a manual or
+/// imported entry is never touched — and only ones **never launched** — if the
 /// user actually uses one of them from MxRun, it stays.
 pub fn cleanup_filtered_discovered(store: &mut Store) -> usize {
     let items = store.load_items().unwrap_or_default();
     let mut removed = 0;
     for item in &items {
-        if item.source.provider != PROVIDER {
+        if !is_shortcut_provider(&item.source.provider) {
             continue;
         }
         if store.get_frecency(&item.id).count > 0 {
@@ -609,7 +667,7 @@ pub fn disambiguate_titles(store: &mut Store) -> usize {
     let items = store.load_items().unwrap_or_default();
     let mut groups: std::collections::HashMap<String, Vec<&Item>> = std::collections::HashMap::new();
     for item in &items {
-        if item.source.provider == PROVIDER {
+        if is_shortcut_provider(&item.source.provider) {
             groups
                 .entry(normalize_name(&item.title))
                 .or_default()
@@ -650,6 +708,8 @@ fn folder_hint(lnk_path: &str) -> Option<String> {
     const GENERIC: &[&str] = &[
         "programs",
         "start menu",
+        "desktop",
+        "public desktop",
         "programdata",
         "microsoft",
         "windows",
@@ -660,41 +720,36 @@ fn folder_hint(lnk_path: &str) -> Option<String> {
     Some(folder)
 }
 
-/// Scan the Start Menu: pure filesystem + COM work, no database access.
+/// Scan Start Menu and Desktop shortcuts: filesystem + COM work only.
 pub fn collect(input: &ScanInput, force: bool) -> ScanOutput {
     let started = std::time::Instant::now();
     let mut out = ScanOutput::default();
     out.report.forced = force;
-    let roots = start_menu_roots();
+    let roots = scan_roots();
+    let repair_roots = roots
+        .iter()
+        .map(|(_, root)| root.clone())
+        .collect::<Vec<_>>();
     let mut seen_targets = known_targets(&input.existing);
     // A stale executable can disappear even if the .lnk timestamp did
     // not change. Check old entries independently of the shortcut cache.
     for old in &input.existing {
-        let updated = crate::repair::check(old, &roots);
+        let updated = crate::repair::check(old, &repair_roots);
         if updated != *old {
             out.changes.push((old.clone(), updated));
         }
     }
     let mut fresh: Vec<Item> = Vec::new();
 
-    for root in roots {
+    for (provider, root) in roots {
         walk(&root, &mut |path| {
-            // The shell's name, not the file's: on a Chinese Windows the file is
-            // `Task Manager.lnk` but the user's Start Menu shows 任务管理器, and a
-            // launcher has to answer to the name the user knows (see
-            // `display_name_for`).
-            let name = match display_name_for(&path) {
-                Some(n) => n,
-                None => return,
-            };
             let ext = path
                 .extension()
                 .map(|e| e.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
 
-            // Web shortcuts are out of scope by decision (2026-09-17): this
-            // launcher opens files and apps, and a Start Menu full of vendor
-            // links is exactly the noise auto-discovery is criticised for.
+            // Web shortcuts are out of scope: this launcher opens files and
+            // apps, and vendor links add noise to automatic discovery.
             if ext == "url" {
                 out.report.skipped_web += 1;
                 return;
@@ -702,6 +757,12 @@ pub fn collect(input: &ScanInput, force: bool) -> ScanOutput {
             if ext != "lnk" {
                 return;
             }
+
+            // Resolve shell display names only for shortcuts. Desktop folders
+            // can contain many ordinary files that need no COM calls.
+            let Some(name) = display_name_for(&path) else {
+                return;
+            };
 
             // Keep the name even when the item is skipped below (junk / cached /
             // duplicate / filtered): `refresh_localised_titles` looks up names
@@ -744,7 +805,7 @@ pub fn collect(input: &ScanInput, force: bool) -> ScanOutput {
                 return;
             }
 
-            fresh.push(item_for(&name, &target, &path));
+            fresh.push(item_for(&name, &target, &path, provider));
         });
     }
 
@@ -758,7 +819,7 @@ pub fn collect(input: &ScanInput, force: bool) -> ScanOutput {
     // `.exe` shim the Start Menu scan found.
     let uwp_started = std::time::Instant::now();
     // Names to avoid: what the list already has, **plus what this same scan just
-    // found on the Start Menu**. Missing the second half put two `Settings` rows
+    // found in the shortcut folders**. Missing the second half put two `Settings` rows
     // in the list — one from a shortcut, one from the Store (spotted in the
     // ranking diagnostic, 2026-09-19).
     let mut titles: std::collections::HashSet<String> = input
@@ -876,16 +937,16 @@ fn known_targets(items: &[Item]) -> std::collections::HashSet<String> {
     set
 }
 
-/// The item a Start Menu shortcut becomes.
-fn item_for(name: &str, target: &Path, lnk: &Path) -> Item {
-    // The command line, not the bare exe: a Start Menu shortcut may carry
+/// The item a Start Menu or Desktop shortcut becomes.
+fn item_for(name: &str, target: &Path, lnk: &Path, provider: &str) -> Item {
+    // The command line, not the bare exe: a shortcut may carry
     // arguments (`chrome.exe --app=…`), and AltRun keeps them
     // (`untUtilities.pas:881-887`). `target` stays the *path*, because that is
     // what identity, dedupe and the system-tool filter are about.
     let command = integrate::resolve_lnk_command(lnk)
         .unwrap_or_else(|| target.to_string_lossy().into_owned());
     Item {
-        id: String::new(), // filled in by the store: `startmenu:<path>`
+        id: String::new(), // filled in by the store from the shortcut source
         title: name.to_string(),
         subtitle: String::new(),
         // AltRun's rule for anything that comes in from outside: the keyword is
@@ -894,11 +955,10 @@ fn item_for(name: &str, target: &Path, lnk: &Path) -> Item {
         actions: vec![Action::open(&command)],
         arg: ArgSpec::default(),
         launch: LaunchMode::Normal,
-        // A Start Menu shortcut can set "start in" too, and a Start Menu entry
-        // is a `.lnk` like any other (`Item::working_dir`).
+        // Start Menu and Desktop shortcuts can both set "start in".
         working_dir: integrate::lnk_working_dir(lnk),
         source: Source {
-            provider: PROVIDER.to_string(),
+            provider: provider.to_string(),
             external_id: lnk.to_string_lossy().to_lowercase(),
         },
         health: Health::Unknown,
@@ -1038,7 +1098,11 @@ mod tests {
         // Every discovery source must answer yes here, or the manager's
         // "自动发现" filter files scanned apps under "手工 / 导入".
         assert!(is_discovered_provider(PROVIDER));
+        assert!(is_discovered_provider(DESKTOP_PROVIDER));
         assert!(is_discovered_provider(UWP_PROVIDER));
+        assert!(is_shortcut_provider(PROVIDER));
+        assert!(is_shortcut_provider(DESKTOP_PROVIDER));
+        assert!(!is_shortcut_provider(UWP_PROVIDER));
         assert!(!is_discovered_provider("manual"));
         assert!(!is_discovered_provider("legacy"));
 
@@ -1280,13 +1344,26 @@ mod tests {
     /// idempotent and keeps the frecency counter out of it.
     #[test]
     fn items_carry_a_stable_source() {
-        let item = item_for("Google Chrome", Path::new(r"C:\Apps\chrome.exe"), Path::new(r"C:\Menu\Chrome.lnk"));
+        let item = item_for(
+            "Google Chrome",
+            Path::new(r"C:\Apps\chrome.exe"),
+            Path::new(r"C:\Menu\Chrome.lnk"),
+            PROVIDER,
+        );
         assert_eq!(item.title, "Google Chrome");
         assert_eq!(item.keywords, vec!["Google Chrome"]);
         assert_eq!(item.source.provider, PROVIDER);
         assert_eq!(item.source.external_id, r"c:\menu\chrome.lnk");
         assert!(!item.wants_input());
         assert_eq!(item.arg, ArgSpec::default(), "no argument, no encoding");
+
+        let desktop_item = item_for(
+            "Visual Studio Code",
+            Path::new(r"C:\Apps\Code.exe"),
+            Path::new(r"R:\Desktop\Code.lnk"),
+            DESKTOP_PROVIDER,
+        );
+        assert_eq!(desktop_item.source.provider, DESKTOP_PROVIDER);
     }
 
     /// A scan of a folder tree finds the shortcuts and ignores everything else.

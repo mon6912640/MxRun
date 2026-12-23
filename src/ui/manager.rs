@@ -278,7 +278,7 @@ impl MxRunApp {
                     )
                     .min_size(vec2(102., 34.)),
                 )
-                .on_hover_text("F5  扫描全部开始菜单快捷方式并检查目标")
+                .on_hover_text("F5  扫描开始菜单和桌面快捷方式并检查目标")
                 .clicked()
             {
                 self.request_refresh(ui.ctx());
