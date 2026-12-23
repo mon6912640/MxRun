@@ -62,7 +62,8 @@ if (-not $SkipBuild) {
   Get-Content "$root\.package-build.log" -Tail 1 | ForEach-Object { Write-Host "   $($_.Trim())" -ForegroundColor DarkGray }
 }
 
-$exe = Join-Path $root 'target\release\mxrun.exe'
+# Cargo's target-dir is `.local/target` (see .cargo/config.toml).
+$exe = Join-Path $root '.local\target\release\mxrun.exe'
 if (-not (Test-Path $exe)) { throw "找不到 $exe" }
 
 # 图标资源是"静默失败"型缺陷：build.rs 缺 windres 时只发一条 cargo:warning，exe 照样能编出来。
