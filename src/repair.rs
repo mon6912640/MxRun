@@ -181,7 +181,7 @@ impl MxRunApp {
         self.select_id(&item.id);
         self.want_focus = true;
         self.list.pending_delete = None;
-        self.refresh_note = None;
+        self.status_note = None;
         self.repair = Some(Pending {
             original,
             answer,
@@ -279,7 +279,7 @@ pub(super) fn action_bar(
 ) -> Option<egui::Key> {
     use egui::{Key, RichText};
     let mut action = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_centered(|ui| {
         ui.label(
             RichText::new(status)
                 .size(12.0)
@@ -563,14 +563,20 @@ mod tests {
                     action = action_bar(ui, "启动路径不存在", scanning, false);
                 },
             );
+            for shape in &out.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    let center = text.visual_bounding_rect().center().y;
+                    assert!((center - 20.0).abs() <= 1.0, "{center}");
+                }
+            }
             out.textures_delta.clear();
             action
         };
         frame(None, false);
         for (x, key) in [(625., Key::Delete), (578., Key::F2), (510., Key::F5)] {
-            assert_eq!(frame(Some(pos2(x, 9.)), false), Some(key));
+            assert_eq!(frame(Some(pos2(x, 20.)), false), Some(key));
         }
-        assert_eq!(frame(Some(pos2(510., 9.)), true), None);
+        assert_eq!(frame(Some(pos2(510., 20.)), true), None);
     }
 
     #[test]

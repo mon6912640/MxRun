@@ -498,7 +498,7 @@ impl MxRunApp {
         match exec::run(&file_stub_item(&hit.path), &Action::copy(&hit.path)) {
             exec::Outcome::Started => {
                 log_line(&format!("files: copied path {:?}", hit.path));
-                self.status = format!("已复制路径：{}", hit.path);
+                self.show_status_note(format!("已复制路径：{}", hit.path));
             }
             other => self.status = format!("复制失败：{other:?}"),
         }
@@ -522,7 +522,6 @@ impl MxRunApp {
                 self.store.bump_frecency(&format!("file:{}", hit.path));
                 self.files.opened = self.store.file_open_counts();
                 log_line(&format!("files: opened {:?}", hit.path));
-                self.status = format!("已打开：{}", hit.path);
                 self.list.input.clear();
                 self.refresh_search();
                 hide_window(ctx);
@@ -545,7 +544,7 @@ impl MxRunApp {
         ) {
             exec::Outcome::Started => {
                 log_line(&format!("files: reveal {:?}", hit.path));
-                self.status = format!("已在资源管理器中定位：{}", hit.path);
+                self.show_status_note(format!("已在资源管理器中定位：{}", hit.path));
             }
             other => self.status = format!("定位失败：{other:?}"),
         }

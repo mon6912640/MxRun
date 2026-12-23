@@ -423,9 +423,10 @@ pub fn is_noise(path: &str, exclusions: &[String]) -> bool {
 /// Parse `es.exe` output into hits.
 ///
 /// Lines are full paths, `\r\n` separated. A trailing separator means a folder
-/// (Everything reports folders with one), and a path that still exists is
-/// stat'ed once for its modification time — that is what makes "newest first"
-/// possible without trusting Everything's own ordering.
+/// (Everything reports folders with one). Each path's metadata is read once to
+/// discard paths deleted since indexing, identify folders, and get modification
+/// time — that is what makes "newest first" possible without trusting
+/// Everything's own ordering.
 pub fn parse_hits(output: &str) -> Vec<FileHit> {
     let mut out = Vec::new();
     for line in output.lines() {
@@ -434,21 +435,21 @@ pub fn parse_hits(output: &str) -> Vec<FileHit> {
             continue;
         }
         let path = Path::new(raw);
-        if !path.exists() {
+        let Ok(metadata) = path.metadata() else {
             continue; // deleted between the index and the query
-        }
+        };
         out.push(FileHit {
             path: raw.to_string(),
-            is_dir: path.is_dir(),
-            modified: modified_secs(path),
+            is_dir: metadata.is_dir(),
+            modified: modified_secs(&metadata),
         });
     }
     out
 }
 
-fn modified_secs(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
+fn modified_secs(metadata: &std::fs::Metadata) -> u64 {
+    metadata
+        .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())

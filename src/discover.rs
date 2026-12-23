@@ -380,6 +380,25 @@ struct AppEntry {
     parsing: String,
 }
 
+struct ShellDisplayName(windows::core::PWSTR);
+
+impl Drop for ShellDisplayName {
+    fn drop(&mut self) {
+        use windows::Win32::System::Com::CoTaskMemFree;
+
+        unsafe { CoTaskMemFree(Some(self.0.as_ptr().cast())) };
+    }
+}
+
+fn shell_display_name(
+    item: &windows::Win32::UI::Shell::IShellItem,
+    kind: windows::Win32::UI::Shell::SIGDN,
+) -> Option<String> {
+    let allocated = unsafe { item.GetDisplayName(kind).ok()? };
+    let allocated = ShellDisplayName(allocated);
+    unsafe { allocated.0.to_string().ok() }
+}
+
 /// Is this parsing name a UWP / Store app?
 ///
 /// UWP AUMIDs are `PackageFamilyName!ApplicationId`; desktop entries in the same
@@ -417,13 +436,10 @@ fn enumerate_apps_folder() -> Vec<AppEntry> {
                 break;
             }
             let Some(item) = slot[0].take() else { break };
-            let (Ok(name), Ok(parsing)) = (
-                item.GetDisplayName(SIGDN_NORMALDISPLAY),
-                item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING),
+            let (Some(name), Some(parsing)) = (
+                shell_display_name(&item, SIGDN_NORMALDISPLAY),
+                shell_display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING),
             ) else {
-                continue;
-            };
-            let (Ok(name), Ok(parsing)) = (name.to_string(), parsing.to_string()) else {
                 continue;
             };
             if name.trim().is_empty() || parsing.trim().is_empty() {
@@ -470,7 +486,7 @@ fn display_name_for(path: &Path) -> Option<String> {
         unsafe {
             let item = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
                 .ok()?;
-            let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?.to_string().ok()?;
+            let name = shell_display_name(&item, SIGDN_NORMALDISPLAY)?;
             let name = name.trim().to_string();
             (!name.is_empty()).then_some(name)
         }

@@ -5,6 +5,67 @@ use crate::{
 };
 
 #[test]
+fn expired_status_note_returns_to_the_launcher_hint() {
+    let dir = std::env::temp_dir().join(format!(
+        "mxrun-status-test-{}-{}",
+        std::process::id(),
+        unix_now_secs()
+    ));
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    std::fs::create_dir(&dir).unwrap();
+    let _cleanup = Scratch(dir.clone());
+    let ctx = egui::Context::default();
+    install_cjk_font(&ctx);
+    let store = Store::open_at(dir.clone()).unwrap();
+    let mut app = MxRunApp::from_store(&ctx, store, None, DEFAULT_HOTKEY.into(), false);
+    let render = |app: &mut MxRunApp| {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::LAUNCHER_SIZE.into());
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let frame = egui::Frame::new()
+            .inner_margin(app.card_margin())
+            .stroke((1.0, egui::Color32::GRAY));
+        let mut bar = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                bar = app.render_status_bar(ui);
+            });
+        });
+        output.textures_delta.clear();
+        // Measure against the card edge, including any leftover bottom margin.
+        let center = (bar.top() + screen.bottom()) / 2.0;
+        let mut labels = Vec::new();
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                let bounds = text.visual_bounding_rect();
+                assert!((bounds.center().y - center).abs() <= 1.0, "{bounds:?} vs {center}");
+                assert_eq!(text.galley.rows.len(), 1);
+                labels.push(text.galley.text().to_owned());
+            }
+        }
+        (bar, labels)
+    };
+
+    let message = format!("已复制路径：{}文件.txt", "目录/".repeat(40));
+    app.show_status_note(message.clone());
+    let (active, labels) = render(&mut app);
+    assert_eq!(labels, [message]);
+    app.status_note.as_mut().unwrap().0 = std::time::Instant::now();
+    let (idle, labels) = render(&mut app);
+    assert_eq!(idle, active);
+    assert_eq!(labels.len(), 2);
+    assert!(labels.iter().any(|label| label.contains("呼出 / 隐藏")));
+    assert!(labels.iter().any(|label| label.contains("Ctrl+数字 选行")));
+}
+
+#[test]
 fn page_switches_keep_commands_and_selection_local() {
     let dir = std::env::temp_dir().join(format!(
         "mxrun-page-test-{}-{}",

@@ -71,7 +71,6 @@ impl MxRunApp {
                 }
                 self.refresh_frecency(&item.id);
                 log_line(&format!("execute: {} (retry={retry})", item.title));
-                self.status = format!("已启动：{}", item.title);
                 self.list.input.clear();
                 self.refresh_search();
                 hide_window(ctx);
@@ -135,9 +134,9 @@ impl MxRunApp {
                     "delete: removed {:?} (id={}, provider={})",
                     item.title, item.id, item.source.provider
                 ));
-                self.status = format!("已删除：{}", item.title);
                 self.rebuild_index(ctx);
                 self.refresh_search();
+                self.show_status_note(format!("已删除：{}", item.title));
             }
             Err(e) => {
                 log_line(&format!("delete: failed: {e}"));
@@ -191,7 +190,10 @@ impl MxRunApp {
         match exec::run(&item, &action) {
             exec::Outcome::Started => {
                 log_line(&format!("copy: command line of {:?}", item.title));
-                self.status = format!("已复制命令行：{}", truncate_chars(command, 60));
+                self.show_status_note(format!(
+                    "已复制命令行：{}",
+                    truncate_chars(command, 60)
+                ));
             }
             exec::Outcome::NeedsInput => {}
             exec::Outcome::Failed(why) | exec::Outcome::Missing(why) => {
@@ -239,7 +241,6 @@ impl MxRunApp {
         match outcome {
             exec::Outcome::Started => {
                 log_line(&format!("props: {path}"));
-                self.status = format!("已打开属性：{path}");
                 hide_window(ctx);
             }
             exec::Outcome::NeedsInput => {}
@@ -291,7 +292,7 @@ impl MxRunApp {
         match exec::run(&item, &action) {
             exec::Outcome::Started => {
                 log_line(&format!("reveal: {} -> {}", item.title, path.display()));
-                self.status = format!("已在资源管理器中定位：{}", path.display());
+                self.show_status_note(format!("已在资源管理器中定位：{}", path.display()));
             }
             exec::Outcome::NeedsInput => {}
             exec::Outcome::Failed(why) | exec::Outcome::Missing(why) => {

@@ -162,7 +162,7 @@ impl MxRunApp {
     pub(super) fn set_filter(&mut self, source: Option<SourceFilter>, broken: bool, deleted: bool) {
         self.manager.source = source;
         self.manager.show_deleted = deleted;
-        self.refresh_note = None;
+        self.status_note = None;
         self.manager.broken_only = broken;
         self.list.selected = 0;
         self.list.pending_delete = None;
@@ -428,7 +428,7 @@ impl MxRunApp {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let note = self
-            .refresh_note
+            .status_note
             .as_ref()
             .filter(|(until, _)| *until > std::time::Instant::now())
             .cloned();

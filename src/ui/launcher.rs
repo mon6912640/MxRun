@@ -584,7 +584,7 @@ impl MxRunApp {
 
     pub(crate) fn request_refresh(&mut self, ctx: &egui::Context) {
         self.repair = None;
-        self.refresh_note = None;
+        self.status_note = None;
         self.list.pending_delete = None;
         self.reset_status();
         if !self.discovery.lock().is_ok_and(|g| g.running && g.forced) {
@@ -611,7 +611,7 @@ impl MxRunApp {
                 .try_lock()
                 .is_ok_and(|g| g.running && g.forced);
         let note = self
-            .refresh_note
+            .status_note
             .as_ref()
             .filter(|(until, _)| *until > std::time::Instant::now());
         let status = if repairing {
@@ -627,18 +627,78 @@ impl MxRunApp {
         } else {
             self.status.clone()
         };
+        let idle = !repairing
+            && !confirm
+            && !scanning
+            && note.is_none()
+            && !broken
+            && status == format!("{} 呼出 / 隐藏", self.hotkey_str);
+        let status_color = if broken
+            || confirm
+            || status.contains("失败")
+            || status.contains("打不开")
+            || status.contains("找不到")
+            || status.contains("没有可定位")
+            || status.contains("无法")
+            || status.contains("无效")
+            || status == "启动路径不存在"
+        {
+            pal().danger
+        } else if repairing || scanning || status.starts_with("正在") {
+            pal().accent
+        } else if note.is_some()
+            || status.starts_with("已")
+            || status.starts_with("刷新完成")
+            || status.starts_with("自动发现")
+        {
+            pal().ok
+        } else {
+            pal().text_faint
+        };
+        let status_tooltip = status.clone();
         let actions = broken && !repairing;
         let mut action = None;
-        // egui 0.36 unified the panel types: this used to be `TopBottomPanel`,
-        // and `show_inside` is now `show`.
+        let mut status_truncated = false;
+        // One point for the separator and 30 for the content, down to the card edge.
         let rect = egui::Panel::bottom("mxrun-status")
+            .exact_size(31.0)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                ui.add_space(2.0);
                 if actions {
                     action = repair::action_bar(ui, &status, scanning, confirm);
+                } else if idle {
+                    let shortcuts = "Enter 执行 · Ctrl+数字 选行 · F2 编辑 · F5 刷新";
+                    ui.horizontal_centered(|ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(status).size(12.0).color(status_color))
+                                .truncate(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(shortcuts).size(12.0).color(pal().text_faint),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
                 } else {
-                    ui.label(RichText::new(status).size(11.0).color(pal().text_faint));
+                    let available_width = ui.available_width();
+                    let text_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            status.clone(),
+                            egui::FontId::proportional(12.0),
+                            status_color,
+                        )
+                        .size()
+                        .x;
+                    status_truncated = text_width > available_width;
+                    ui.add_sized(
+                        ui.available_size(),
+                        egui::Label::new(RichText::new(status).size(12.0).color(status_color))
+                            .truncate(),
+                    );
                 }
             })
             .response
@@ -662,6 +722,9 @@ impl MxRunApp {
         {
             drag_window(hwnd);
             self.save_position();
+        }
+        if status_truncated {
+            drag.on_hover_text(status_tooltip);
         }
         rect
     }

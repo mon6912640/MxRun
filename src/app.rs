@@ -80,7 +80,7 @@ pub(crate) struct MxRunApp {
     /// Scan once the first frame is on screen; cleared afterwards.
     pub(crate) discovery_pending: Option<bool>, // Some(force)
     pub(crate) repair: Option<repair::Pending>,
-    pub(crate) refresh_note: Option<(std::time::Instant, String)>,
+    pub(crate) status_note: Option<(std::time::Instant, String)>,
     /// Last discovery outcome, for the settings page.
     pub(crate) discovery_note: String,
     /// The box holds a `=` expression: no list, just a result.
@@ -337,7 +337,7 @@ impl MxRunApp {
                 .then_some(false),
             discovery_note: String::new(),
             repair: None,
-            refresh_note: None,
+            status_note: None,
             calc_mode: false,
             anim: None,
             anim_t: 1.0,
@@ -368,10 +368,30 @@ impl MxRunApp {
             self.status.clear();
             return;
         }
-        self.status = format!(
-            "{} 呼出 / 隐藏 · Enter/空格 执行 · Ctrl+数字 选行执行 · F2 编辑 · F5 刷新",
-            self.hotkey_str
-        );
+        self.status = format!("{} 呼出 / 隐藏", self.hotkey_str);
+    }
+
+    pub(crate) fn show_status_note(&mut self, note: String) {
+        if self.manager.active || self.settings.visible {
+            self.status.clear();
+        } else if self.files.active {
+            let query = Prefix::Files.strip(&self.list.input);
+            self.status = self.file_status(query);
+        } else if self.list.recent_only {
+            self.status = "最近列表：只看最近 7 天用过的（再按 Ctrl+L 返回）".to_string();
+        } else if self.list.input.contains('#') {
+            self.status = format!(
+                "输入序号执行对应项（1..{}，0 = 第 10 项）· 再按一次退格可返回搜索",
+                self.list.results.len()
+            );
+        } else {
+            self.reset_status();
+        }
+
+        self.status_note = Some((
+            std::time::Instant::now() + Duration::from_secs(3),
+            note,
+        ));
     }
 
     /// Advance the summon animation one frame.
@@ -580,7 +600,7 @@ impl MxRunApp {
                 self.status = note.clone();
             }
             log_line(&note);
-            self.refresh_note = Some((std::time::Instant::now() + Duration::from_secs(4), note));
+            self.status_note = Some((std::time::Instant::now() + Duration::from_secs(4), note));
         } else if report.added > 0 || report.repaired > 0 {
             self.status = format!(
                 "{} · 可在设置里关闭，或在快捷项管理里清理",

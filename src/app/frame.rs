@@ -11,6 +11,20 @@ use crate::{
     silent_start,
 };
 
+impl MxRunApp {
+    pub(super) fn card_margin(&self) -> egui::Margin {
+        let small_card = self.add.is_some() || self.toast.is_some() || self.ask_integration;
+        if !small_card && (self.settings.visible || self.manager.active) {
+            return egui::Margin::ZERO;
+        }
+        // The launcher footer owns all the space down to the card border.
+        egui::Margin {
+            bottom: if small_card || self.prompt.is_some() { 18 } else { 0 },
+            ..egui::Margin::same(18)
+        }
+    }
+}
+
 impl eframe::App for MxRunApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         egui::Rgba::TRANSPARENT.to_array()
@@ -176,7 +190,7 @@ impl eframe::App for MxRunApp {
         let visible = window_visible();
         if visible && !self.prev_visible {
             self.repair = None;
-            self.refresh_note = None;
+            self.status_note = None;
             self.want_focus = true;
             self.shown_at = Some(std::time::Instant::now());
             // A fresh summon has not had the focus yet: the "hide when focus is
@@ -220,6 +234,9 @@ impl eframe::App for MxRunApp {
                 self.apply_window_size(&ctx);
             }
             self.refresh_search();
+            // Successful launches hide the card before their status can be read.
+            // Start the next summon with a fresh hint rather than that old result.
+            self.reset_status();
         }
         self.prev_visible = visible;
 
@@ -525,17 +542,7 @@ impl eframe::App for MxRunApp {
                 (self.card_alpha as f32 * self.anim_t) as u8,
             ))
             .corner_radius(egui::CornerRadius::same(CARD_RADIUS))
-            .inner_margin(egui::Margin::same(
-                if (self.settings.visible || self.manager.active)
-                    && self.add.is_none()
-                    && self.toast.is_none()
-                    && !self.ask_integration
-                {
-                    0
-                } else {
-                    18
-                },
-            ))
+            .inner_margin(self.card_margin())
             // The hairline fades with everything else, or an empty card would
             // still show its outline at the start of the fade.
             .stroke(egui::Stroke::new(
