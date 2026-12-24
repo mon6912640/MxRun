@@ -47,13 +47,21 @@ function Invoke-Native {
         [switch]$ShowLast
     )
     $prev = $ErrorActionPreference
+    $prevEnc = [Console]::OutputEncoding
+    $prevLcAll = $env:LC_ALL
     $ErrorActionPreference = 'Continue'
+    # git / gh 输出 UTF-8，而 PS 5.1 默认按控制台代码页（中文系统 GBK 936）解码子进程 stdout，
+    # 会把中文提交说明解成乱码再写进发布说明（v0.2.2 真踩过）。抓取期间强制按 UTF-8 解码。
+    [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+    $env:LC_ALL = 'C.UTF-8'
     try {
         $text = (& $Exe @ArgList 2>&1 | Out-String)
         $code = $LASTEXITCODE
     }
     finally {
         $ErrorActionPreference = $prev
+        [Console]::OutputEncoding = $prevEnc
+        $env:LC_ALL = $prevLcAll
     }
     if ($ShowLast -and $text.Trim()) {
         $text.Trim() -split "`r?`n" | Where-Object { $_.Trim() } |
@@ -124,11 +132,11 @@ try {
     $describe = Invoke-Native 'git' @('describe', '--tags', '--abbrev=0', '--match', 'v*')
     $lastTag = if ($describe.Code -eq 0 -and $describe.Text.Trim()) { $describe.Text.Trim() } else { $null }
     if ($lastTag) {
-        $log = Invoke-Native 'git' @('log', '--oneline', "$lastTag..HEAD")
+        $log = Invoke-Native 'git' @('-c', 'i18n.logOutputEncoding=utf-8', 'log', '--oneline', "$lastTag..HEAD")
         Info "上一版 $lastTag"
     }
     else {
-        $log = Invoke-Native 'git' @('log', '--oneline', 'HEAD')
+        $log = Invoke-Native 'git' @('-c', 'i18n.logOutputEncoding=utf-8', 'log', '--oneline', 'HEAD')
         Info '还没有任何标签，本次按首个版本发'
     }
     $commitLines = @($log.Text -split "`r?`n" | Where-Object { $_.Trim() })
