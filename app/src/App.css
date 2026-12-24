@@ -205,7 +205,7 @@ button:focus-visible {
 .hero h1 {
   max-width: 620px;
   margin: 27px 0 24px;
-  font-size: clamp(48px, 5.2vw, 76px);
+  font-size: clamp(44px, 4.4vw, 62px);
   font-weight: 800;
   letter-spacing: -0.065em;
   line-height: 1.12;
@@ -441,6 +441,80 @@ kbd {
   padding-block: 112px;
 }
 
+.ime-section {
+  padding-top: 96px;
+}
+
+.ime-section + .features {
+  padding-top: 64px;
+}
+
+.ime-grid {
+  display: grid;
+  margin-top: 38px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.ime-grid article {
+  min-width: 0;
+  padding: 26px 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #ffffff;
+}
+
+.ime-grid kbd {
+  display: inline-flex;
+  min-height: 32px;
+  padding: 5px 11px;
+  border: 1px solid #d5d8e0;
+  border-radius: 7px;
+  align-items: center;
+  background: var(--panel);
+  box-shadow: 0 2px 0 #d5d8e0;
+  color: var(--accent-dark);
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.ime-grid h3 {
+  margin: 20px 0 10px;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+
+.ime-grid p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.ime-note {
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (max-width: 960px) {
+  .ime-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .ime-section {
+    padding-top: 68px;
+  }
+
+  .ime-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}
+
 .section-heading {
   max-width: 690px;
 }
@@ -660,7 +734,7 @@ kbd {
   padding: 5px;
   border: 1px solid #3c404d;
   border-radius: 13px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 5px;
   background: #22252f;
 }
@@ -1082,7 +1156,7 @@ code {
 
   .hero h1 {
     margin-top: 22px;
-    font-size: clamp(42px, 12vw, 62px);
+    font-size: clamp(30px, 8.4vw, 42px);
   }
 
   .hero-lead {
@@ -1134,6 +1208,10 @@ code {
 
   .showcase-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .showcase-tabs button:last-child {
+    grid-column: 1 / -1;
   }
 
   .download-section {
