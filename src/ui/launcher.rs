@@ -47,6 +47,26 @@ fn gear(ui: &egui::Ui, center: egui::Pos2, color: Color32) {
     ui.painter().circle_stroke(center, 2.6, stroke);
 }
 
+/// Vector question mark matching the gear and grid icons (no glyph lookup).
+fn question_mark(ui: &egui::Ui, center: egui::Pos2, color: Color32) {
+    let stroke = egui::Stroke::new(1.6, color);
+    let pts: Vec<egui::Pos2> = [
+        (-3.8, -3.4),
+        (-2.8, -5.3),
+        (-0.2, -6.0),
+        (2.4, -5.2),
+        (3.4, -3.4),
+        (2.5, -1.6),
+        (0.0, 0.3),
+        (0.0, 2.6),
+    ]
+    .into_iter()
+    .map(|(x, y)| center + egui::vec2(x, y))
+    .collect();
+    ui.painter().add(egui::Shape::line(pts, stroke));
+    ui.painter().circle_filled(center + egui::vec2(0.0, 5.4), 1.3, color);
+}
+
 impl MxRunApp {
     /// Only dispatched by the launcher's keyboard branch, never globally.
     pub(crate) fn launcher_navigation(&mut self, ctx: &egui::Context) -> bool {
@@ -188,9 +208,20 @@ impl MxRunApp {
                     self.enter_manage(ctx);
                     return true;
                 }
+                if title_button(
+                    ui,
+                    settings - egui::vec2(66., 0.),
+                    "快捷键速查",
+                    question_mark,
+                ) {
+                    self.open_help();
+                    return true;
+                }
                 if let Some((label, color)) = self.mode_chip() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(67.);
+                        // Reserve room for the three title icons (33 px apart
+                        // plus a 1 px margin), so mode chips never overlap `?`.
+                        ui.add_space(100.);
                         egui::Frame::new()
                             .fill(pal().chip_bg)
                             .corner_radius(egui::CornerRadius::same(4))
@@ -357,7 +388,7 @@ impl MxRunApp {
                             file_category(is_dir).1
                         }
                         Some(a) => a.effect.label(),
-                        None => "条目",
+                        None => "快捷项",
                     };
                     let desc = row_detail(&item.item);
                     // The complete path, for the rows whose detail line had to be elided
@@ -667,7 +698,17 @@ impl MxRunApp {
                 if actions {
                     action = repair::action_bar(ui, &status, scanning, confirm);
                 } else if idle {
-                    let shortcuts = "Enter 执行 · Ctrl+数字 选行 · F2 编辑 · F5 刷新";
+                    // Static literals only: no String allocation and no hover
+                    // tooltip state on the per-frame status bar. Bare digits
+                    // beat Ctrl+digit, so advertise them (and drop the old
+                    // "Ctrl+数字 选行" label, which actually launched the row).
+                    let shortcuts: &'static str = if self.files.active || self.calc_mode {
+                        "Enter 执行 · F2 编辑 · F5 刷新"
+                    } else if self.list.input.trim().is_empty() {
+                        "1-8 直接启动 · Enter 执行 · F2 编辑 · F5 刷新"
+                    } else {
+                        "Enter 执行 · 直接按数字选行 · #N 指定序号"
+                    };
                     ui.horizontal_centered(|ui| {
                         ui.add(
                             egui::Label::new(RichText::new(status).size(12.0).color(status_color))

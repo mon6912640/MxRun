@@ -41,7 +41,7 @@ public class MxInput {
 $profileDir = Join-Path $env:TEMP 'mxrun-verify-hover'
 $listPath = Join-Path $env:TEMP 'mxrun-verify-hover-list.txt'
 Remove-Item $profileDir -Recurse -Force -ErrorAction SilentlyContinue
-# 四条互不相干的条目，命令只写一个临时文件（安全、可判定）
+# 四条互不相干的快捷项，命令只写一个临时文件（安全、可判定）
 $lines = @()
 foreach ($n in 1..4) {
   $letter = [char](64 + $n)                       # A B C D

@@ -110,6 +110,6 @@ if ($files.Count -eq 0) {
   exit 2
 }
 $ok = $visible -and ($hides.Count -eq 0) -and ($execs.Count -eq 0)
-Write-Host $(if ($ok) { "`n结果: 通过 —— 文件搜索真的跑了，窗口没有消失，也没有执行任何条目" }
+Write-Host $(if ($ok) { "`n结果: 通过 —— 文件搜索真的跑了，窗口没有消失，也没有执行任何快捷项" }
             else { "`n结果: 失败 —— 搜索跑了，但窗口消失了或被触发了执行（见上面日志）" })
 if (-not $ok) { exit 1 }

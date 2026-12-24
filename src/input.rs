@@ -215,7 +215,7 @@ impl Prefix {
         match self {
             Prefix::Calc => "计算器 · 回车复制结果 · 退格删掉 = 返回搜索",
             Prefix::Files => {
-                "文件搜索 · Enter 打开 · Ctrl+Enter 所在目录 · Ctrl+C 复制路径 · Ctrl+S 固定成条目"
+                "文件搜索 · Enter 打开 · Ctrl+Enter 所在目录 · Ctrl+C 复制路径 · Ctrl+S 固定成快捷项"
             }
             Prefix::RowSelector => "",
         }

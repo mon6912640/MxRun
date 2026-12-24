@@ -4,8 +4,8 @@
 # 而菜单项是**按行动态生成**的（`row_menu`），只有真跑一遍才看得到它到底列了什么。
 #
 # 截两张：
-#   ① 普通条目行（有命令行、有文件）→ 应有 编辑/删除/打开所在目录/文件属性/复制命令行
-#   ② `@` 模式的文件行           → 同上（@ 行是瞬时条目，走的是同一套菜单）
+#   ① 普通快捷项行（有命令行、有文件）→ 应有 编辑/删除/打开所在目录/文件属性/复制命令行
+#   ② `@` 模式的文件行           → 同上（@ 行是瞬时快捷项，走的是同一套菜单）
 #
 # 用法：powershell -ExecutionPolicy Bypass -File tools\verify-row-menu.ps1
 $ErrorActionPreference = 'Stop'
@@ -91,7 +91,7 @@ $out1 = Join-Path $env:TEMP 'mxrun-menu-item.png'
 $out2 = Join-Path $env:TEMP 'mxrun-menu-filerow.png'
 
 try {
-  # ---- ① 普通条目行（第 1 行的文字区域） ----
+  # ---- ① 普通快捷项行（第 1 行的文字区域） ----
   [MxMenu]::Move($r.Left + 260, $r.Top + 103)
   [MxMenu]::Click(0x0008, 0x0010)          # RIGHTDOWN / RIGHTUP
   Start-Sleep -Milliseconds 800

@@ -43,7 +43,7 @@ pub(super) fn show(ui: &mut egui::Ui, input: &mut String) -> egui::Response {
         let output = egui::TextEdit::singleline(input)
             .id_salt("launcher-query")
             .font(FontId::proportional(22.0))
-            .hint_text(RichText::new("搜索应用、命令或拼音…").size(20.0))
+            .hint_text(RichText::new("搜索应用、拼音，或直接按 1-8 启动…").size(20.0))
             .desired_width(width)
             // Tab walks the list and Esc clears the query without losing focus.
             .event_filter(egui::EventFilter {

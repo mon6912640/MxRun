@@ -204,7 +204,7 @@ impl MxRunApp {
                 };
                 let (category, needs_input) = match it.item.default_action() {
                     Some(a) => (a.effect.label(), it.item.wants_input()),
-                    None => ("条目", false),
+                    None => ("快捷项", false),
                 };
                 log_line(&format!(
                     "selftest: row{row} title={:?} category={category} needs_input={needs_input} launches={} score={:.1}",

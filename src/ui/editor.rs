@@ -1,6 +1,6 @@
 use crate::ui::forms::{AddForm, AddOrigin, Toast, action_command};
 use crate::ui::rows::truncate_chars;
-use crate::ui::theme::pal;
+use crate::ui::theme::{pal, theme_is_light};
 use crate::window::hide_window;
 use crate::{
     Action, Duration, Effect, FontId, Health, Item, Key, MxRunApp, RichText, discover, egui,
@@ -397,21 +397,94 @@ impl MxRunApp {
         });
         ui.add_space(10.0);
 
-        egui::Grid::new("mxrun-add-fields")
-            .num_columns(2)
-            .spacing([10.0, 8.0])
-            .show(ui, |ui| {
-                let field = |ui: &mut egui::Ui, text: &mut String, hint: &str| {
-                    ui.add(
+        // Three top-aligned rows (NOT egui::Grid: Grid forces LEFT_CENTER on
+        // every cell, which pushed labels to the midpoint of input + caption).
+        // Left labels sit in a 30px box matching the input height so their text
+        // is vertically centred on the input; captions sit below each input
+        // with its left edge.
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            // Hint text inside a TextEdit disappears once a field is
+            // prefilled (the 发送到 path prefills all three), so each field
+            // also gets an always-visible small caption underneath. The
+            // frame is drawn explicitly because the theme makes TextEdit's
+            // default background transparent (main search box sits on the
+            // card), which otherwise hides non-focused field outlines.
+            let field = |ui: &mut egui::Ui,
+                         id: &'static str,
+                         text: &mut String,
+                         hint: &str,
+                         note: &str| {
+                let id = egui::Id::new(id);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let focused = ui.ctx().memory(|m| m.has_focus(id));
+                    let stroke = if focused {
+                        egui::Stroke::new(1.0, pal().accent)
+                    } else {
+                        egui::Stroke::new(1.0, pal().text_faint)
+                    };
+                    let resp = ui.add(
                         egui::TextEdit::singleline(text)
+                            .id(id)
                             .font(FontId::proportional(15.0))
                             .hint_text(hint)
-                            .desired_width(408.0),
-                    )
-                };
-                ui.label(RichText::new("关键字").size(14.0));
-                let keyword = field(ui, &mut form.keyword, "输入什么能搜到它");
-                if *want_focus {
+                            .desired_width(408.0)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(crate::ui::compact::inset())
+                                    .stroke(stroke)
+                                    .corner_radius(egui::CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(8, 5)),
+                            ),
+                    );
+                    ui.label(RichText::new(note).size(12.0).color(pal().text_faint));
+                    resp
+                })
+                .inner
+            };
+            // allocate_exact_size + direct painter text: a child Ui would only
+            // advance the parent cursor by its content width, which shifted
+            // the 2-char label row ("名称") 14 px left of the 3-char rows.
+            let row_label = |ui: &mut egui::Ui, label: &str| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(48.0, 30.0), egui::Sense::hover());
+                ui.painter().text(
+                    egui::pos2(rect.left(), rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(14.0),
+                    pal().text,
+                );
+            };
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                row_label(ui, "关键字");
+                let keyword = field(
+                    ui,
+                    "mxrun-add-keyword",
+                    &mut form.keyword,
+                    "输入什么能搜到它",
+                    "用来搜它的暗号，权重最高；与已有快捷项重名时会提示覆盖",
+                );
+                if form.select_keyword_on_open {
+                    form.select_keyword_on_open = false;
+                    keyword.request_focus();
+                    *want_focus = false;
+                    let char_count = form.keyword.chars().count();
+                    if char_count > 0
+                        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), keyword.id)
+                    {
+                        use egui::text::{CCursor, CCursorRange};
+                        state.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(0),
+                            CCursor::new(char_count),
+                        )));
+                        state.store(ui.ctx(), keyword.id);
+                    }
+                } else if *want_focus {
                     keyword.request_focus();
                     *want_focus = false;
                 }
@@ -421,53 +494,102 @@ impl MxRunApp {
                     form.overwrite_asked = false;
                     form.error.clear();
                 }
-                ui.end_row();
+            });
 
-                ui.label(RichText::new("名称").size(14.0));
-                let title = field(ui, &mut form.title, "列表里显示的名字");
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                row_label(ui, "名称");
+                let title = field(
+                    ui,
+                    "mxrun-add-title",
+                    &mut form.title,
+                    "列表里显示的名字",
+                    "列表里显示的名字，也能被搜到；留空自动填关键字",
+                );
                 if title.changed() {
                     form.error.clear();
                 }
-                ui.end_row();
+            });
 
-                ui.label(RichText::new("命令行").size(14.0));
-                let command = field(ui, &mut form.command, "要打开或运行什么");
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                row_label(ui, "命令行");
+                let command = field(
+                    ui,
+                    "mxrun-add-command",
+                    &mut form.command,
+                    "要打开或运行什么",
+                    "回车实际运行的程序或命令（可带启动参数），不参与主界面搜索",
+                );
                 if command.changed() {
                     form.error.clear();
                 }
-                ui.end_row();
             });
+        });
 
-        ui.add_space(8.0);
         // What the card is about. For a right-click add the source path is the
         // context the user just came from.
-        let note = if form.is_editing() {
-            "回车保存 · Esc 取消 · Tab 换行".to_string()
-        } else if form.source_path.is_empty() {
-            "回车添加 · Esc 取消".to_string()
-        } else {
-            format!(
-                "来自 {} · 回车添加 · Esc 取消",
-                truncate_chars(&form.source_path, 46)
-            )
-        };
-        ui.label(RichText::new(note).size(11.0).color(pal().text_faint));
+        if !form.source_path.is_empty() {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "来自 {}",
+                    truncate_chars(&form.source_path, 52)
+                ))
+                .size(11.0)
+                .color(pal().text_faint),
+            );
+        }
         if !form.error.is_empty() {
+            ui.add_space(4.0);
             ui.label(RichText::new(&form.error).size(12.0).color(pal().accent));
         }
 
-        // Buttons, flush right (Enter/Esc do the same thing).
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
+        let key_hint = if form.is_editing() {
+            "回车保存 · Esc 取消 · Tab 换行"
+        } else {
+            "回车添加 · Esc 取消"
+        };
+        let confirm_text = form.confirm_label();
+
+        // Full-width footer bar: shortcut hint on the left, two larger buttons
+        // on the right with a filled accent primary action.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .button(RichText::new(form.confirm_label()).size(14.0))
-                    .clicked()
-                {
-                    confirm = true;
-                }
-                if ui.button(RichText::new("取消").size(14.0)).clicked() {
-                    cancel = true;
-                }
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(230.0, 32.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(key_hint).size(12.0).color(pal().text_faint));
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let on_accent = if theme_is_light() {
+                        egui::Color32::WHITE
+                    } else {
+                        egui::Color32::from_rgb(26, 27, 34)
+                    };
+                    let primary = egui::Button::new(
+                        RichText::new(confirm_text)
+                            .size(14.5)
+                            .strong()
+                            .color(on_accent),
+                    )
+                    .min_size(egui::vec2(104.0, 32.0))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .fill(pal().accent);
+                    if ui.add(primary).clicked() {
+                        confirm = true;
+                    }
+                    let secondary = egui::Button::new(RichText::new("取消").size(14.0))
+                        .min_size(egui::vec2(80.0, 32.0))
+                        .corner_radius(egui::CornerRadius::same(6));
+                    if ui.add(secondary).clicked() {
+                        cancel = true;
+                    }
+                });
             });
         });
 

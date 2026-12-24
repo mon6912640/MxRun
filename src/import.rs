@@ -92,7 +92,7 @@ impl Report {
             s.push_str(&format!("\n· 其中 {} 条改用内建实现（不依赖外部小工具）", self.builtin));
         }
         s.push_str(&format!(
-            "\n\n跳过：分隔线 {} 条、无用条目 {} 条",
+            "\n\n跳过：分隔线 {} 条、无用快捷项 {} 条",
             self.skipped_separator, self.skipped_unwanted
         ));
         if self.skipped_unsupported > 0 {
@@ -416,18 +416,18 @@ pub fn import_file(
                     Some(_) => report.imported += 1,
                     None => {
                         report.skipped_deleted += 1;
-                        report.notes.push(format!("跳过你删过的条目：{}", row.name));
+                        report.notes.push(format!("跳过你删过的快捷项：{}", row.name));
                     }
                 }
             }
             Decision::Separator => report.skipped_separator += 1,
             Decision::Unwanted(what) => {
                 report.skipped_unwanted += 1;
-                report.notes.push(format!("跳过无用条目：{what}"));
+                report.notes.push(format!("跳过无用快捷项：{what}"));
             }
             Decision::Unsupported(what) => {
                 report.skipped_unsupported += 1;
-                report.notes.push(format!("跳过暂不支持的条目：{what}"));
+                report.notes.push(format!("跳过暂不支持的快捷项：{what}"));
             }
         }
     }

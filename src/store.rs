@@ -800,7 +800,7 @@ impl Store {
                 let current = commands.get(item.id.as_str())?
                     .map(|v| serde_json::from_str::<Item>(v.value())).transpose()?;
                 if item.health != Health::Broken || current.as_ref() != Some(item) {
-                    return Err("条目已更改，请重新检查".into());
+                    return Err("快捷项已更改，请重新检查".into());
                 }
                 let snapshot = serde_json::json!({
                     "title": item.title, "at": now_secs(), "item": item,
@@ -1731,10 +1731,10 @@ mod tests {
         store.bump_param("a", "rust");
         store.bump_param("a", "rust");
         store.bump_param("a", "egui");
-        store.bump_param("b", "另一个条目的参数");
+        store.bump_param("b", "另一个快捷项的参数");
 
         assert_eq!(values("a", 10), vec!["rust", "egui"]);
-        assert_eq!(values("b", 10), vec!["另一个条目的参数"]);
+        assert_eq!(values("b", 10), vec!["另一个快捷项的参数"]);
         assert!(values("c", 10).is_empty(), "unknown item: no history");
         assert_eq!(values("a", 1), vec!["rust"], "limit = top N");
         assert_eq!(

@@ -127,6 +127,10 @@ impl eframe::App for MxRunApp {
         if self.requests.settings.swap(false, Ordering::Relaxed) {
             self.open_settings();
         }
+        // Tray menu asked for the shortcut cheat sheet.
+        if self.requests.help.swap(false, Ordering::Relaxed) {
+            self.open_help();
+        }
         // Tray menu asked for a blank add card.
         if self.requests.new_item.swap(false, Ordering::Relaxed) {
             if self.settings.visible {

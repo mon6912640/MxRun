@@ -350,7 +350,7 @@ pub fn repair_missing_working_dirs(store: &mut crate::store::Store) -> Option<St
     // One transaction for the whole batch (`save_items`), not one per item.
     store.save_items(&fixed);
     Some(format!(
-        "working-dir: 为 {n} 条快捷方式条目补上了「起始目录」"
+        "working-dir: 为 {n} 条快捷项补上了「起始目录」"
     ))
 }
 

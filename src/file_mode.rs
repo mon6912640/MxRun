@@ -561,7 +561,7 @@ impl MxRunApp {
         };
         self.add = Some(AddForm::blank(&hit.path));
         // Say why the add form appeared with something already in it.
-        self.status = format!("把「{}」固定成条目：确认关键字后保存", hit.path);
+        self.status = format!("把「{}」固定成快捷项：确认关键字后保存", hit.path);
         self.want_focus = true;
         log_line(&format!("files: pin {:?}", hit.path));
     }

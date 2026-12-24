@@ -55,7 +55,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target\release\mxrun.exe'
 if (-not (Test-Path $exe)) { throw "先构建：cargo build --release（找不到 $exe）" }
 
-# 一次性的档案，里面有几条条目可供"第 N 行"命中（命中就意味着 bug 复现）。
+# 一次性的档案，里面有几条快捷项可供"第 N 行"命中（命中就意味着 bug 复现）。
 $profileDir = Join-Path $env:TEMP 'mxrun-shift-profile'
 Remove-Item $profileDir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path (Join-Path $profileDir 'MxRun') | Out-Null

@@ -119,6 +119,17 @@ impl MxRunApp {
         self.status.clear();
     }
 
+    /// Open settings directly on the static shortcut cheat sheet (top-right
+    /// `?` icon and tray menu entry). Shares settings window sizing and Esc.
+    pub(crate) fn open_help(&mut self) {
+        self.list.pending_delete = None;
+        self.settings.capturing_hotkey = false;
+        self.settings.pending_hotkey = None;
+        self.settings.page = super::settings::Page::Shortcuts;
+        self.settings.visible = true;
+        self.status.clear();
+    }
+
     pub(crate) fn handle_settings_keys(&mut self, ctx: &egui::Context) -> bool {
         if self.settings.capturing_hotkey
             || !ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::F2))

@@ -72,7 +72,7 @@ impl MxRunApp {
         });
         if let Some((provider, id)) = restore {
             self.status = match self.store.restore_deleted(&provider, &id) {
-                Ok(true) => "已恢复该条目".into(),
+                Ok(true) => "已恢复该快捷项".into(),
                 Ok(false) => "已解除封锁，下次扫描会重新发现它".into(),
                 Err(e) => format!("恢复失败：{e}"),
             };

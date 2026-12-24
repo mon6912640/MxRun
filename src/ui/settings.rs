@@ -18,15 +18,46 @@ pub(crate) enum Page {
     Files,
     Discovery,
     Integration,
+    Shortcuts,
     About,
 }
-const PAGES: [(Page, &str); 6] = [
+const PAGES: [(Page, &str); 7] = [
     (Page::General, "常规"),
     (Page::Appearance, "外观"),
     (Page::Files, "文件搜索"),
     (Page::Discovery, "自动发现"),
     (Page::Integration, "系统集成"),
+    (Page::Shortcuts, "快捷键"),
     (Page::About, "关于"),
+];
+
+/// Cheat-sheet cards: (title, [(keys, action)]). Static slices only — no
+/// String allocation, no tooltips, no external files. Keep in sync with
+/// `src/input.rs` (`digit_verdict`, `bare_digit_row`, `consume_digit`) and
+/// `src/app/frame.rs` shortcut handling.
+const CHEAT_DIGITS: &[(&str, &str)] = &[
+    ("空框 1-8", "直接启动第 1 到 8 行"),
+    ("词尾加数字", "原词无数字且列表不变时执行"),
+    ("#N", "输入数字立即执行，如 b#3"),
+    ("Ctrl/Alt+数字", "立即执行对应行"),
+];
+const CHEAT_COMMON: &[(&str, &str)] = &[
+    ("Enter", "执行选中项；无匹配时新建"),
+    ("空格", "执行当前选中项"),
+    ("Insert / F2", "新建 / 编辑快捷项"),
+    ("Delete", "连按两次删除，其它键取消"),
+];
+const CHEAT_LIST: &[(&str, &str)] = &[
+    ("Ctrl+L", "开关最近 7 天使用列表"),
+    ("Ctrl+C", "复制命令行（@ 下复制路径）"),
+    ("Ctrl+D", "定位此项（@ 下可 Ctrl+Enter）"),
+    ("Esc", "先清空输入，再按隐藏窗口"),
+];
+const CHEAT_MODES: &[(&str, &str)] = &[
+    ("@", "文件搜索（支持 ext: 等语法）"),
+    ("=", "计算器（回车不执行）"),
+    ("带 * 的项", "回车弹参数输入框"),
+    ("Ctrl+S", "@ 下弹卡片转为快捷项"),
 ];
 
 pub(super) fn symbol(ui: &Ui, page: Page, c: egui::Pos2, color: Color32) {
@@ -57,6 +88,13 @@ pub(super) fn symbol(ui: &Ui, page: Page, c: egui::Pos2, color: Color32) {
             p.line_segment([c, at(7., -7.)], s);
         }
         Page::Integration => grid(ui, c, color),
+        Page::Shortcuts => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(15., 11.)), 2., s, StrokeKind::Inside);
+            for dx in [-4., 0., 4.] {
+                p.line_segment([c + vec2(dx, -1.5), c + vec2(dx, 1.)], s);
+            }
+            p.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, 3.5)], s);
+        }
         Page::About => {
             p.circle_stroke(c, 7., s);
             p.line_segment([c, at(0., 4.)], s);
@@ -232,6 +270,7 @@ impl MxRunApp {
                 Page::Files => self.render_file_settings(ui),
                 Page::Discovery => self.render_discovery_settings(ui),
                 Page::Integration => self.render_integration(ui),
+                Page::Shortcuts => self.render_shortcuts(ui),
                 Page::About => self.render_about(ui),
             }
             if !self.status.is_empty() {
@@ -244,6 +283,76 @@ impl MxRunApp {
                 ));
             }
         });
+    }
+
+    /// One-screen cheat sheet (two columns of static cards, no scrolling on
+    /// the default 800×410 settings card). Drawn at explicit coordinates so
+    /// nothing wraps or shifts between rows.
+    fn render_shortcuts(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let col_w = ((ui.available_width() - 14.0) * 0.5).max(100.0);
+        let card = |ui: &mut Ui, title: &str, rows: &[(&str, &str)]| {
+            let h = 28.0 + rows.len() as f32 * 21.0 + 6.0;
+            let (r, _) = ui.allocate_exact_size(vec2(col_w, h), Sense::hover());
+            ui.painter().rect(r, 5., surface(), border(), StrokeKind::Inside);
+            ui.painter().text(
+                pos2(r.left() + 12.0, r.top() + 16.0),
+                Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(13.0),
+                pal().accent,
+            );
+            ui.painter().hline(
+                (r.left() + 12.0)..=(r.right() - 12.0),
+                r.top() + 27.0,
+                border(),
+            );
+            for (i, (keys, desc)) in rows.iter().enumerate() {
+                let y = r.top() + 38.0 + i as f32 * 21.0;
+                ui.painter().text(
+                    pos2(r.left() + 12.0, y),
+                    Align2::LEFT_CENTER,
+                    *keys,
+                    FontId::proportional(12.0),
+                    pal().text,
+                );
+                ui.painter().text(
+                    pos2(r.left() + 116.0, y),
+                    Align2::LEFT_CENTER,
+                    *desc,
+                    FontId::proportional(12.0),
+                    pal().text_dim,
+                );
+            }
+        };
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                card(ui, "数字选行", CHEAT_DIGITS);
+                card(ui, "常用按键", CHEAT_COMMON);
+            });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                card(ui, "列表与窗口", CHEAT_LIST);
+                card(ui, "模式与文件搜索", CHEAT_MODES);
+            });
+        });
+        for line in [
+            "F5：重扫开始菜单并修复路径（仅主列表） · 「;」「'」分别执行第 2 / 3 行",
+            "只输 @：按 MxRun 内打开次数列常开文件 · 无匹配时 Ctrl+F 转搜文件",
+        ] {
+            let (foot_r, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
+            ui.painter().text(
+                pos2(foot_r.left(), foot_r.center().y),
+                Align2::LEFT_CENTER,
+                line,
+                FontId::proportional(11.5),
+                pal().text_faint,
+            );
+        }
     }
 
     fn general(&mut self, ui: &mut Ui) {
@@ -551,7 +660,7 @@ impl MxRunApp {
             };
             ui.add(egui::Label::new(note).truncate());
         });
-        ui.label(RichText::new("按真实路径去重，跳过卸载程序和帮助文档。手工添加的条目会保留，主动删除的条目不会再次导入。").size(12.).color(pal().text_dim));
+        ui.label(RichText::new("按真实路径去重，跳过卸载程序和帮助文档。手工添加的快捷项会保留，主动删除的快捷项不会再次导入。").size(12.).color(pal().text_dim));
         self.library_tile(ui);
         if self.broken_count > 0 && ui.button("查看失效项").clicked() {
             self.enter_manage(ui.ctx());

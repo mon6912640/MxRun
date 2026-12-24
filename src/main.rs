@@ -200,7 +200,9 @@ fn process_name_of(pid: u32) -> Option<String> {
 /// keep in sync (focus, z-order, backdrop, and `main_hwnd` all stay as they
 /// are). Documented as a deliberate deviation.
 const LAUNCHER_SIZE: [f32; 2] = [680.0, 400.0];
-const ADD_SIZE: [f32; 2] = [540.0, 300.0];
+/// Taller than before (+50 px) to fit the always-visible hint line under each
+/// of the three fields without crowding the bottom buttons or the error line.
+const ADD_SIZE: [f32; 2] = [540.0, 350.0];
 
 /// `@` mode's card: the same width, tall enough for [`FILE_CARD_ROWS`] rows.
 ///

@@ -139,6 +139,10 @@ pub(crate) struct AddForm {
     pub(crate) keyword: String,
     pub(crate) title: String,
     pub(crate) command: String,
+    /// Select the prefilled keyword once on the card's first frame so typing
+    /// immediately replaces it (e.g. turning `snow_shot` into a short trigger
+    /// without deleting it first). Never re-applied on later Tab/mouse focus.
+    pub(crate) select_keyword_on_open: bool,
     /// The first Enter on a colliding keyword only warns; the second replaces.
     pub(crate) overwrite_asked: bool,
     /// Why the last attempt was refused.
@@ -162,6 +166,7 @@ impl AddForm {
             keyword: item.keywords.first().cloned().unwrap_or(item.title.clone()),
             title: item.title.clone(),
             command,
+            select_keyword_on_open: true,
             overwrite_asked: false,
             error: String::new(),
         }
@@ -178,6 +183,7 @@ impl AddForm {
             keyword: seed.to_string(),
             title: seed.to_string(),
             command: String::new(),
+            select_keyword_on_open: true,
             overwrite_asked: false,
             error: String::new(),
         }
@@ -199,6 +205,7 @@ impl AddForm {
             command,
             editing: Some(item),
             queue: Vec::new(),
+            select_keyword_on_open: true,
             overwrite_asked: false,
             error: String::new(),
         })
@@ -219,9 +226,9 @@ impl AddForm {
 
     pub(crate) fn heading(&self) -> &'static str {
         if self.is_editing() {
-            "✎ 编辑条目"
+            "✎ 编辑快捷项"
         } else {
-            "＋ 添加条目"
+            "＋ 添加快捷项"
         }
     }
 }
