@@ -63,5 +63,11 @@ Cargo 构建与测试产物统一放在项目根目录 `.local/`，该目录由 
   `Get-Content`/`Set-Content` 默认按 ANSI 走，会把中文和破折号整片改成 `?`（2026-09-15 真踩过，
   文件当场不是合法 UTF-8）。读日志要显式 `[Text.Encoding]::UTF8`；**仓库里的 `.ps1` 一律存成 UTF-8 with BOM**，
   否则 PowerShell 5.1 按 GBK 解析它（2026-09-19 又踩一次）
+- **PS 5.1 抓取原生命令输出也会按 GBK 解码**：`(& git log … | Out-String)` 这类写法会按
+  `[Console]::OutputEncoding`（中文机默认 936/GBK）解码 UTF-8 子进程输出，把中文提交说明变成乱码
+  （2026-12-24 v0.2.2 Release 说明乱码，踩坑 35）。脚本里抓取时临时设
+  `[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)` 并在 `finally` 还原，
+  `git log` 加 `-c i18n.logOutputEncoding=utf-8`（现成实现见 `tools/release.ps1` 的 `Invoke-Native`）。
+  发版后顺手看一眼 GitHub Release 页确认说明无乱码
 - 需要输入的快捷项：执行器返回 `NeedsInput` → UI 打开参数提示（顶框切换式）。参数历史存在 redb 的
   `param:` 键下，按快捷项分开记、上限 50
